@@ -67,6 +67,38 @@ u32 gsReadPixel(u32 psm, u32 bp, u32 bw, u32 x, u32 y)
     return s_Memory[a >> 3] >> (a & 7) * 4 & pixelMask(psm);
 }
 
+/* gsAddress depends on the page only through its number, so a table for one page of each order is enough. */
+void gsReadRow(u32 psm, u32 bp, u32 bw, u32 x, u32 y, u32 count, u32 *out)
+{
+    static u16 s_Order[64][128 * 128];
+    static u8 s_Ready[64];
+    u32 wide = psm == PSMT8 || psm == PSMT4;
+    u32 pageW = wide ? 128 : 64, pageH = psm == PSMT4 ? 128 : psm == PSMT8 || (psm & 7) == 2 ? 64 : 32;
+    u32 first = bp * 512 + y / pageH * (wide ? bw >> 1 : bw) * 16384, mask = pixelMask(psm);
+    const u16 *order;
+
+    psm &= 63;
+    if (!s_Ready[psm]) {
+        for (u32 i = 0; i < pageW * pageH; i++) {
+            s_Order[psm][i] = (u16)gsAddress(psm, 0, 0, i % pageW, i / pageW);
+        }
+        s_Ready[psm] = 1;
+    }
+    order = s_Order[psm] + y % pageH * pageW;
+    while (count) {
+        u32 page = first + x / pageW * 16384, at = x % pageW, n = pageW - at < count ? pageW - at : count;
+
+        for (u32 i = 0; i < n; i++) {
+            u32 a = (page + order[at + i]) & 0x7FFFFF;
+
+            out[i] = s_Memory[a >> 3] >> (a & 7) * 4 & mask;
+        }
+        out += n;
+        x += n;
+        count -= n;
+    }
+}
+
 void gsWritePixel(u32 psm, u32 bp, u32 bw, u32 x, u32 y, u32 value)
 {
     u32 a = gsAddress(psm, bp, bw, x, y), shift = (a & 7) * 4, mask = pixelMask(psm) << shift;
@@ -93,6 +125,32 @@ void gsPagesOf(GsPages *pages, u32 psm, u32 bp, u32 bw, u32 x, u32 y, u32 w, u32
                 pages->bits[page / 64] |= 1ull << page % 64;
             }
         }
+    }
+}
+
+/* The frame and depth buffers are asked for with every change of state, and there are only a few of them. */
+void gsSurfacePages(GsPages *pages, u32 psm, u32 bp, u32 bw, u32 lines)
+{
+    static struct { u32 psm, bp, bw, lines; GsPages pages; } s_Known[8];
+    static u32 s_Next;
+    u32 i, w;
+
+    for (i = 0; i < 8; i++) {
+        if (s_Known[i].bp == bp && s_Known[i].psm == psm && s_Known[i].bw == bw && s_Known[i].lines == lines) {
+            break;
+        }
+    }
+    if (i == 8) {
+        i = s_Next++ % 8;
+        s_Known[i].psm = psm;
+        s_Known[i].bp = bp;
+        s_Known[i].bw = bw;
+        s_Known[i].lines = lines;
+        memset(&s_Known[i].pages, 0, sizeof(s_Known[i].pages));
+        gsPagesOf(&s_Known[i].pages, psm, bp, bw, 0, 0, bw * 64, lines);
+    }
+    for (w = 0; w < GS_PAGES / 64; w++) {
+        pages->bits[w] |= s_Known[i].pages.bits[w];
     }
 }
 

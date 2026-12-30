@@ -343,19 +343,18 @@ static void decodeGsMemoryTexture(u32 *dst, const GsState *s, const u32 *pal, u3
     }
     for (u32 y = ry0; y <= ry1; y++) {
         u32 *row = dst + (size_t)y * w;
-        for (u32 x = rx0; x <= rx1; x++) {
-            u32 c = gsReadPixel(s->tpsm, s->tbp0, s->tbw0, x, y);
-            if (s->flags & GS_INDEXED) {
-                u32 mask = (s->tpsm == PSMT8 || s->tpsm == PSMT8H) ? 0xFFu : 0xFu;
-                row[x] = pal ? pal[c & mask] : 0xFFFFFFFFu;
-            } else if ((s->tpsm & 7u) == 2u) {
-                row[x] = expand16Texel((u16)c, s->ta0, s->ta1, aem);
-            } else if (s->tpsm == PSMCT24) {
-                u32 rgb = c & 0xFFFFFFu;
-                u32 a = (aem && rgb == 0) ? 0u : s->ta0;
-                row[x] = rgb | (a << 24);
-            } else {
-                row[x] = c;
+        gsReadRow(s->tpsm, s->tbp0, s->tbw0, rx0, y, rx1 - rx0 + 1, row + rx0);
+        if (s->flags & GS_INDEXED) {
+            for (u32 x = rx0; x <= rx1; x++) {
+                row[x] = pal ? pal[row[x]] : 0xFFFFFFFFu;
+            }
+        } else if ((s->tpsm & 7u) == 2u) {
+            for (u32 x = rx0; x <= rx1; x++) {
+                row[x] = expand16Texel((u16)row[x], s->ta0, s->ta1, aem);
+            }
+        } else if (s->tpsm == PSMCT24) {
+            for (u32 x = rx0; x <= rx1; x++) {
+                row[x] |= (aem && row[x] == 0) ? 0u : s->ta0 << 24;
             }
         }
     }
@@ -575,7 +574,7 @@ static HwPipeEntry *s_Pipes;
 static u32 s_PipeCount, s_PipeRoom;
 
 static struct {
-    unsigned long long frames, draws, verts, texUploads, texHits, feedbacks, passes, cpuDirtys;
+    unsigned long long frames, draws, verts, texUploads, texHits, feedbacks, passes, cpuDirtys, hidden;
     unsigned long long recordTicks, fenceTicks, cpuDirtyTicks;
 } s_HwStats;
 
@@ -882,6 +881,196 @@ static void ensureSamplers(void)
     s_SamplerAniso = aniso;
 }
 
+/* ---- draws that nothing shows ---- */
+
+/* When the game runs faster than the screen, the draws of several frames wait in the list for one picture. Most of an earlier
+ * frame disappears below the later one in the same buffer. Going backwards, `covered` is what later draws replace completely
+ * without a look at what was there; a draw whose colour and depth both end there is left out. A buffer that is read in
+ * between, as a texture or by blending, is not covered: such a frame is drawn as ever. */
+typedef struct Cover {
+    int x0, y0, x1, y1;
+    u32 mask;
+} Cover;
+
+typedef struct Surface {
+    u32 bp, bw;
+    int fixed;      /* used with two widths, which makes a new texture each time: keep everything */
+    Cover covered;
+} Surface;
+
+enum { MAX_SURFACES = 64 };
+
+static u8 *s_Dead;
+static u32 s_DeadRoom;
+
+static Surface *surface(Surface *list, u32 *count, u32 bp, u32 bw)
+{
+    u32 i;
+
+    for (i = 0; i < *count; i++) {
+        if (list[i].bp == bp) {
+            list[i].fixed |= list[i].bw != bw;
+            return &list[i];
+        }
+    }
+    if (i == MAX_SURFACES) {
+        return NULL;
+    }
+    list[i] = (Surface){ .bp = bp, .bw = bw };
+    *count = i + 1;
+    return &list[i];
+}
+
+/* The part of its scissor that a draw fills: sprites side by side, as the game clears its buffers. Empty for anything else. */
+static Cover filled(const HwDrawCall *dc, u32 mask)
+{
+    Cover all = { 0 };
+    int x0, y0, x1, y1;
+
+    if (dc->is3d || dc->vertCount % 6 || dc->vertCount > 6 * 64) {
+        return all;
+    }
+    for (u32 i = 0; i < dc->vertCount; i += 6) {
+        const HwVertex *v = s_Verts + dc->firstVert + i;
+
+        /* the order of the corners of a GS_SPRITE in hwDrawVertices */
+        if (v[1].y != v[0].y || v[2].x != v[0].x || v[1].x != v[4].x || v[2].y != v[4].y || v[4].x <= v[0].x || v[4].y <= v[0].y ||
+            memcmp(&v[1], &v[3], sizeof(*v)) || memcmp(&v[2], &v[5], sizeof(*v))) {
+            return (Cover){ 0 };
+        }
+        x0 = (int)ceilf(v[0].x);
+        y0 = (int)ceilf(v[0].y);
+        x1 = (int)floorf(v[4].x);
+        y1 = (int)floorf(v[4].y);
+        if (!i) {
+            all = (Cover){ x0, y0, x1, y1, mask };
+        } else if (y0 == all.y0 && y1 == all.y1 && x0 <= all.x1 && x1 > all.x1 && x0 >= all.x0) {
+            all.x1 = x1;
+        } else if (x0 == all.x0 && x1 == all.x1 && y0 <= all.y1 && y1 > all.y1 && y0 >= all.y0) {
+            all.y1 = y1;
+        } else {
+            return (Cover){ 0 };
+        }
+    }
+    all.x0 = all.x0 > dc->scX0 ? all.x0 : dc->scX0;
+    all.y0 = all.y0 > dc->scY0 ? all.y0 : dc->scY0;
+    all.x1 = all.x1 < dc->scX1 ? all.x1 : dc->scX1;
+    all.y1 = all.y1 < dc->scY1 ? all.y1 : dc->scY1;
+    return all;
+}
+
+static int hidden(const HwDrawCall *dc, const Cover *c, u32 mask)
+{
+    return !(mask & ~c->mask) && dc->scX0 >= c->x0 && dc->scY0 >= c->y0 && dc->scX1 <= c->x1 && dc->scY1 <= c->y1;
+}
+
+static void cover(Surface *s, const Cover *by)
+{
+    Cover *c = &s->covered;
+
+    if (!(c->mask & ~by->mask) && (!c->mask || (by->x0 <= c->x0 && by->y0 <= c->y0 && by->x1 >= c->x1 && by->y1 >= c->y1))) {
+        *c = *by;
+    }
+}
+
+static void findDead(void)
+{
+    static Surface colors[MAX_SURFACES], depths[MAX_SURFACES];
+    u32 colorCount = 0, depthCount = 0, i, k;
+
+    s_Dead = growArray(s_Dead, &s_DeadRoom, s_DrawCount, 1);
+    memset(s_Dead, 0, s_DrawCount);
+    for (i = 0; i < s_DrawCount; i++) {
+        if (!surface(colors, &colorCount, s_Draws[i].fbp, s_Draws[i].fbw) || !surface(depths, &depthCount, s_Draws[i].zbp, s_Draws[i].fbw)) {
+            return;
+        }
+    }
+    for (i = s_DrawCount; i-- > 0;) {
+        const HwDrawCall *dc = &s_Draws[i];
+        Surface *color = surface(colors, &colorCount, dc->fbp, dc->fbw), *depth = surface(depths, &depthCount, dc->zbp, dc->fbw);
+        u32 key = dc->pipeKey, blend = key & 31u, test = key >> 5 & 3u, writesZ = key >> 7 & 1u, mask = key >> 8 & 15u;
+        int discards = key >> 12 & 1u, plain = !discards && test == 1u;
+        Cover all;
+
+        if (!color->fixed && !depth->fixed && (!mask || hidden(dc, &color->covered, mask)) && (!writesZ || hidden(dc, &depth->covered, 1))) {
+            s_Dead[i] = 1;
+            continue;
+        }
+        all = plain ? filled(dc, mask) : (Cover){ 0 };
+        if (mask) {
+            if (plain && (blend == HW_BLEND_NONE || blend == HW_BLEND_ZERO) && all.mask) {
+                cover(color, &all);
+            } else {
+                color->covered = (Cover){ 0 };
+            }
+        }
+        if (writesZ && plain && all.x1 > all.x0) {
+            all.mask = 1;
+            cover(depth, &all);
+        } else if (writesZ || test > 1u) {
+            depth->covered = (Cover){ 0 };
+        }
+        if (dc->texIsRt) {
+            for (k = 0; k < colorCount; k++) {
+                if (colors[k].bp == dc->texRtFbp) {
+                    colors[k].covered = (Cover){ 0 };
+                }
+            }
+        }
+    }
+}
+
+/* Takes the dead draws out of the list, with their vertices. A texture that only they used is forgotten: it has not been
+ * uploaded, so the cache must not find it. */
+static void dropDead(void)
+{
+    static u8 used[TEX_CACHE_SIZE];
+    u32 i, n = 0, verts = 0, kept = 0, forgotten = 0;
+
+    findDead();
+    for (i = 0; i < s_DrawCount; i++) {
+        n += s_Dead[i];
+    }
+    if (!n) {
+        return;
+    }
+    s_HwStats.hidden += n;
+    memset(used, 0, sizeof(used));
+    n = 0;
+    for (i = 0; i < s_DrawCount; i++) {
+        HwDrawCall dc = s_Draws[i];
+
+        if (s_Dead[i]) {
+            continue;
+        }
+        if (!dc.is3d) {
+            memmove(s_Verts + verts, s_Verts + dc.firstVert, dc.vertCount * sizeof(*s_Verts));
+            dc.firstVert = verts;
+            verts += dc.vertCount;
+        }
+        if (dc.texCacheSlot < TEX_CACHE_SIZE) {
+            used[dc.texCacheSlot] = 1;
+        }
+        s_Draws[n++] = dc;
+    }
+    s_DrawCount = n;
+    s_VertCount = verts;
+    for (i = 0; i < s_PendingTexCount; i++) {
+        HwPendingTex *pt = &s_PendingTex[i];
+
+        if (used[pt->slot]) {
+            s_PendingTex[kept++] = *pt;
+        } else {
+            forgotten |= s_TexCache[pt->slot].valid;
+            s_TexCache[pt->slot].valid = 0;
+        }
+    }
+    s_PendingTexCount = kept;
+    if (forgotten) {
+        resetTexHash();
+    }
+}
+
 /* ---- recording and submitting to SDL3 GPU ---- */
 
 static void hwSendCommands(SDL_GPUCommandBuffer *commands, int wait)
@@ -917,6 +1106,7 @@ static void hwRecord(SDL_GPUCommandBuffer *commands)
     }
     Uint64 tRec0 = SDL_GetPerformanceCounter();
     ensureSamplers();
+    dropDead();
 
     /* 1. Upload vertices and any newly decoded textures in ONE copy pass */
     u32 vBytes = s_VertCount * sizeof(HwVertex);
@@ -1455,6 +1645,21 @@ static u32 packRgba(const u8 rgba[4])
     return (u32)rgba[0] | ((u32)rgba[1] << 8) | ((u32)rgba[2] << 16) | ((u32)rgba[3] << 24);
 }
 
+static void markDrawn(const GsState *s)
+{
+    GsPages framePages = { 0 };
+
+    gsSurfacePages(&framePages, s->fpsm, s->fbp, s->fbw, 512);
+    for (int i = 0; i < GS_PAGES / 64; i++) {
+        s_DrawnPages.bits[i] |= framePages.bits[i];
+        s_CpuDirtyPages.bits[i] &= ~framePages.bits[i];
+    }
+    if (s->fbp / 32u < GS_PAGES) {
+        u32 fp = s->fbp / 32u;
+        s_RtDrawnPageMask[fp / 64] |= 1ull << (fp % 64);
+    }
+}
+
 static void hwDrawVertices(const GsState *s, u32 stateGen, const u32 *palette, u32 paletteKey, int kind, const void *vertsPtr, int gouraud, const void *windowPtr)
 {
     const GsVertex *v = (const GsVertex *)vertsPtr;
@@ -1604,16 +1809,7 @@ static void hwDrawVertices(const GsState *s, u32 stateGen, const u32 *palette, u
     /* Track drawn pages so loadClut/readBack know about HW targets, and mark fbp immediately
      * so same-frame render-to-texture (e.g. hilltop FFX logo refraction rings at fbp=0x1A00)
      * resolves as a GPU RT instead of reading stale gsMemory! */
-    GsPages framePages = { 0 };
-    gsPagesOf(&framePages, s->fpsm, s->fbp, s->fbw, 0, 0, s->fbw * 64, 512);
-    for (int i = 0; i < GS_PAGES / 64; i++) {
-        s_DrawnPages.bits[i] |= framePages.bits[i];
-        s_CpuDirtyPages.bits[i] &= ~framePages.bits[i];
-    }
-    if (s->fbp / 32u < GS_PAGES) {
-        u32 fp = s->fbp / 32u;
-        s_RtDrawnPageMask[fp / 64] |= 1ull << (fp % 64);
-    }
+    markDrawn(s);
 
     /* Compute pipeline key and fragment flags */
     u32 ate = s->test & 1u;
@@ -1827,16 +2023,7 @@ static void hwDrawStaticMap(const GsState *s, u32 stateGen, const u32 *palette, 
     float texH = (float)(1u << s->th);
     u8 isFeedback = (s->flags & GS_FEEDBACK) != 0;
 
-    GsPages framePages = { 0 };
-    gsPagesOf(&framePages, s->fpsm, s->fbp, s->fbw, 0, 0, s->fbw * 64, 512);
-    for (int i = 0; i < GS_PAGES / 64; i++) {
-        s_DrawnPages.bits[i] |= framePages.bits[i];
-        s_CpuDirtyPages.bits[i] &= ~framePages.bits[i];
-    }
-    if (s->fbp / 32u < GS_PAGES) {
-        u32 fp = s->fbp / 32u;
-        s_RtDrawnPageMask[fp / 64] |= 1ull << (fp % 64);
-    }
+    markDrawn(s);
 
     u32 ate = s->test & 1u;
     u32 atst = (s->test >> 1) & 7u;
@@ -2275,8 +2462,8 @@ static void hwReport(void)
 {
     if (s_HwStats.draws || s_HwStats.frames) {
         double freq = (double)SDL_GetPerformanceFrequency() / 1000.0;
-        fprintf(stderr, "ffx: HW GPU: %llu frames, %llu passes, %llu draws, %llu verts, %llu texUploads (%llu hits), %llu feedbacks, %llu cpuDirty (%.1f ms), record=%.1f ms, fence=%.1f ms, %u pipes\n",
-                s_HwStats.frames, s_HwStats.passes, s_HwStats.draws, s_HwStats.verts, s_HwStats.texUploads, s_HwStats.texHits,
+        fprintf(stderr, "ffx: HW GPU: %llu frames, %llu passes, %llu draws (%llu hidden), %llu verts, %llu texUploads (%llu hits), %llu feedbacks, %llu cpuDirty (%.1f ms), record=%.1f ms, fence=%.1f ms, %u pipes\n",
+                s_HwStats.frames, s_HwStats.passes, s_HwStats.draws, s_HwStats.hidden, s_HwStats.verts, s_HwStats.texUploads, s_HwStats.texHits,
                 s_HwStats.feedbacks, s_HwStats.cpuDirtys,
                 (double)s_HwStats.cpuDirtyTicks / freq,
                 (double)s_HwStats.recordTicks / freq,
