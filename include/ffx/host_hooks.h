@@ -41,6 +41,7 @@ extern float ffxWide;
 enum { FFX_WIDE_OFF, FFX_WIDE_SCENE, FFX_WIDE_WINDOWS };
 void ffxWidePart(int part);      /* what the game draws from here on, until the frame is shown */
 void ffxWidePainted(void);       /* a painted background is drawn: a scene, even with nothing in 3D */
+void ffxWideForce43(void);       /* a 4:3-only 2D background or map layer was drawn this frame */
 int ffxWideHudEdge(void);        /* non-zero when optional edge-pinned minimap HUD is enabled */
 void ffxWideHudShift(int pixels);/* temporary horizontal shift (in 512px screen units) for squeezed HUD */
 

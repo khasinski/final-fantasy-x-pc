@@ -131,6 +131,9 @@ static void frontDisplay(const FfxDisplay *d)
     GS_REGISTER(DISPFB2) = d->dispfb;
     GS_REGISTER(DISPLAY2) = d->display;
     GS_REGISTER(BGCOLOR) = d->bgcolor;
+    if (d->aspect != s_Aspect && getenv("FFX_LOG_ASPECT")) {
+        ffxLog("display aspect: %s", ffxAspectNames[d->aspect >= 0 && d->aspect < FFX_ASPECTS ? d->aspect : 0]);
+    }
     s_Aspect = d->aspect;
 }
 

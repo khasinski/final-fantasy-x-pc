@@ -15,7 +15,7 @@ const char *const ffxAspectNames[FFX_ASPECTS] = { "4:3", "16:10", "16:9", "21:9"
 const float ffxAspects[FFX_ASPECTS] = { 4.0f / 3.0f, 16.0f / 10.0f, 16.0f / 9.0f, 64.0f / 27.0f, 16.0f / 9.0f };      /* 21:9 is 2560 x 1080 */
 
 float ffxWide = 1.0f;
-static int s_Part, s_Aspect, s_Painted;
+static int s_Part, s_Aspect, s_Painted, s_Force43;
 static float s_WindowAspect = 16.0f / 9.0f;
 
 void ffxSetWindowAspect(float aspect)
@@ -61,6 +61,11 @@ void ffxWidePainted(void)
     s_Painted = 1;
 }
 
+void ffxWideForce43(void)
+{
+    s_Force43 = 1;
+}
+
 int ffxWideHudEdge(void)
 {
     return ffxOptions.wideHudEdge;
@@ -93,17 +98,18 @@ int ffxWideSwap(void)
 {
     const SaveData *save = TkGetSaveEventAddress();
     int logoScreen = TkGetNowEventJumpId() == 348 || (save && save->location.map == 692);
+    int force43 = logoScreen || s_Force43;
     /* Match the aspect of the frame that JUST finished rendering (rendered with current ffxWide),
-     * not the next frame's logoScreen flag — prevents the FFX Project logo from briefly stretching
-     * to 16:9 on the first frame after event 348 transitions to event 349. */
+     * not the next frame's logoScreen/force43 flag — prevents 1-frame stretching on transitions. */
     int wide = (ffxWide != 1.0f && s_Part != FFX_WIDE_OFF && s_Aspect != FFX_ASPECT_4_3) ? s_Aspect : FFX_ASPECT_4_3;
     float wantWide;
 
+    s_Force43 = 0;
     ffxWidePart(FFX_WIDE_OFF);
     if (s_Aspect != ffxOptions.aspect) {      /* only between two frames */
         s_Aspect = ffxOptions.aspect;
     }
-    wantWide = (logoScreen || s_Aspect == FFX_ASPECT_4_3) ? 1.0f : ffxAspects[FFX_ASPECT_4_3] / ffxAspectValue(s_Aspect);
+    wantWide = (force43 || s_Aspect == FFX_ASPECT_4_3) ? 1.0f : ffxAspects[FFX_ASPECT_4_3] / ffxAspectValue(s_Aspect);
     if (ffxWide != wantWide) {
         ffxWide = wantWide;
         op_view_screen_set();

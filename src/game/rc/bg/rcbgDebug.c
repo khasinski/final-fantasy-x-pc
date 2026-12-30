@@ -1130,6 +1130,16 @@ void rcbgLayerDraw(RcbgLayer *v, int mode)
     }
 }
 
+/* Full-width 4:3 pre-rendered 2D backgrounds and 2D map screens (RCBG_WIDE_KEEP) cannot fill
+ * 16:9/21:9 without leaking 3D skybox, clear-color bars, or out-of-frame 3D objects into the
+ * side wings. Render them in crisp native 4:3 so the host cleanly pillarboxes the frame. */
+static void rcbgCheckForce43(const RcbgLayerRect *rect, int wideMode)
+{
+    if (wideMode == RCBG_WIDE_KEEP && rect->width >= 480.0f && rect->height >= 200.0f) {
+        ffxWideForce43();
+    }
+}
+
 void FlushCache(int a);
 
 enum {
@@ -1219,6 +1229,7 @@ void rcbgLayerDrawUpload(RcbgLayer *v, RcbgScene *pool, RcbgLayerRect *rect)
         q++;
     }
     s_RcbgWideMode = rcbgWideOverlayMode(v, rect);
+    rcbgCheckForce43(rect, s_RcbgWideMode);
     if (!grid) {
         q = rcbgLayerPackQuad(q, rect, v->depth, pool->roll, pool->projScaleX, pool->projScaleY);
     } else {
@@ -1286,6 +1297,7 @@ void rcbgLayerDrawResident(RcbgLayer *v, RcbgScene *pool, RcbgLayerRect *rect)
     q->d.hi = GS_REG_TEST_1;
     q++;
     s_RcbgWideMode = rcbgWideOverlayMode(v, rect);
+    rcbgCheckForce43(rect, s_RcbgWideMode);
     if (!grid) {
         q = rcbgLayerPackQuad(q, rect, v->depth, pool->roll, pool->projScaleX, pool->projScaleY);
     } else {
