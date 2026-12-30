@@ -455,7 +455,7 @@ void sdlShowRate(SDL_GPUCommandBuffer *commands, SDL_GPUTexture *screen, Uint32 
             SDL_strlcpy(text, lastText, sizeof(text));
         }
     } else if (showLightning) {
-        snprintf(text, sizeof(text), "Dodges: %d   Best: %d", ffxLightningTotal, ffxLightningBest);
+        snprintf(text, sizeof(text), "Streak: %d   Best: %d   Total: %d", ffxLightningStreak, ffxLightningBest, ffxLightningTotal);
     } else if (showMode && !sdlSettings.showFps) {
         snprintf(text, sizeof(text), "%s%s%s",
                  ffxFreeCamOn ? "FREE CAM" : "",

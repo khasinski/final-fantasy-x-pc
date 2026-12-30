@@ -74,6 +74,7 @@ extern unsigned int ffxCliFeatureMask;
 extern volatile int ffxCutsceneSkipActive;  /* 1 while actively skipping a cutscene */
 extern volatile int ffxInThunderPlains;     /* 1 when player is on a Thunder Plains lightning map */
 extern volatile int ffxLightningTotal;      /* total lightning strikes dodged */
+extern volatile int ffxLightningStreak;     /* current consecutive lightning dodge streak */
 extern volatile int ffxLightningBest;       /* best consecutive lightning dodge streak */
 extern volatile int ffxHudToastTicks;       /* remaining vsyncs to display ffxHudToastText */
 extern char ffxHudToastText[64];            /* temporary HUD status message (e.g. QUICKSAVED) */
@@ -98,7 +99,7 @@ void ffxFreeCamToggle(void);
 void ffxFreeCamDrive(float forward, float right, float up, float yawDelta, float pitchDelta, int speedStep);
 int ffxFreeCamApply(float *m);
 int ffxFreeCamPos(float *xyz);
-void ffxLightningUpdate(int mapId);
+void ffxLightningUpdate(int eventId);
 int ffxHiPolyLoadSysMotions(unsigned int sector, unsigned int storedBytes, int compressed, const signed char tblIndex[8], unsigned int out[8][128]);
 
 #endif
