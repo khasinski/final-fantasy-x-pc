@@ -26,6 +26,8 @@ STORE_PTR_RE = re.compile(r'^\s*store\s+ptr\s+(%[\w.$]+),\s*ptr\s+(%[\w.$]+),')
 LOAD_PTR_RE = re.compile(r'^\s*(%[\w.$]+)\s*=\s*load\s+ptr,\s*ptr\s+(%[\w.$]+),')
 LOAD_ALIGN_RE = re.compile(r'^\s*%[\w.$]+\s*=\s*load\s+.*,\s*ptr\s+(%[\w.$]+),\s*align\s+(\d+)')
 STORE_ALIGN_RE = re.compile(r'^\s*store\s+.*,\s*ptr\s+(%[\w.$]+),\s*align\s+(\d+)')
+MEM_INTRIN_RE = re.compile(r'^\s*call\s+void\s+@llvm\.(?:memcpy|memmove|memset)\b[^(]*\((.*)\)')
+PTR_ALIGN_ARG_RE = re.compile(r'\bptr\s+(?:noundef\s+)?align\s+(\d+)\s+(%[\w.$]+)')
 
 
 def _split_top(s):
@@ -224,6 +226,16 @@ def _check_gep_accesses(ir):
                     max_a, desc = val_align[ptr_v]
                     if max_a < req:
                         issues.append((func_name, req, max_a, desc))
+                continue
+
+            m = MEM_INTRIN_RE.match(line)
+            if m:
+                for align_s, ptr_v in PTR_ALIGN_ARG_RE.findall(m.group(1)):
+                    req = int(align_s)
+                    if req >= 16 and ptr_v in val_align:
+                        max_a, desc = val_align[ptr_v]
+                        if max_a < req:
+                            issues.append((func_name, req, max_a, desc))
 
     cur_func = None
     func_lines = []
