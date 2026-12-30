@@ -47,6 +47,16 @@ pub struct Slot {
 }
 
 impl Slot {
+    /// From a Japanese disc, which can be set to English
+    pub fn from_japan(&self) -> bool {
+        matches!(self.region, SaveRegion::Jp | SaveRegion::JpIntl)
+    }
+
+    /// The names are in Japanese letters, which this editor cannot write.
+    pub fn japanese(&self) -> bool {
+        self.from_japan() && !self.save.is_english_encoding()
+    }
+
     fn new(dir_name: String, region: SaveRegion, index: u8, save: FfxSave) -> Self {
         Self {
             broken: !save.checksum_valid(),

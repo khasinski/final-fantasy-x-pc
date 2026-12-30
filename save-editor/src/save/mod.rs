@@ -22,6 +22,7 @@ pub const OFF_LOCATION: usize = 0x0000;
 pub const OFF_RESUME: usize = 0x00B8; // u16 entry, u16 event: where a loaded game goes on
 pub const OFF_PLAY_SECONDS: usize = 0x00BC;
 pub const OFF_SNAPSHOT: usize = 0x00C0; // the location again, with the entries as halfwords
+pub const OFF_ALTERNATE_PORTRAIT: usize = 0x00D1;
 pub const OFF_HAS_AREA_OVERRIDE: usize = 0x00D6;
 pub const OFF_STORY_PROGRESS: usize = 0x0BEC; // eventVars.fields.storyProgress
 pub const OFF_SPHERE_GRID: usize = 0x21EC;
@@ -357,17 +358,58 @@ impl FfxSave {
     }
 
     pub fn sync_summary_and_checksum(&mut self) {
-        // Keep SaveSummary in sync with SaveData
+        // Strictly synchronize SaveSummary (0x00..0x40) with SaveData (0x40..0x64F8)
+        // matching MenuSave_PackSave in src/game/menu/tk/tk_save.c.
         let secs = self.play_seconds();
         let gil = self.gil();
         let area = self.location().area;
+
+        // Sync active/joined party list (up to 7 slots, 0xFF = SLOT_EMPTY)
+        let mut party_list = [0xFFu8; 7];
+        let mut pcount = 0usize;
+        for i in 0..20 {
+            let id = self.raw[SAVE_SUMMARY_SIZE + OFF_PARTY_MEMBERS + i];
+            if id < 7 && (self.party_member(id as usize).party_flags & 1) != 0 {
+                if !party_list[..pcount].contains(&id) && pcount < 7 {
+                    party_list[pcount] = id;
+                    pcount += 1;
+                }
+            }
+        }
+        // Then whoever has joined once and is away
+        for id in 0..7u8 {
+            let known = self.party_member(id as usize).party_flags & 0x11 != 0;
+            if known && !party_list[..pcount].contains(&id) {
+                party_list[pcount] = id;
+                pcount += 1;
+            }
+        }
+        if pcount > 0 {
+            self.raw[0x05..0x0C].copy_from_slice(&party_list);
+        }
+        self.raw[0x0C..0x10].fill(0); // pad0C
+
         self.wr_i32(0x10, secs);
         self.wr_i32(0x14, gil);
         self.wr_u16(0x18, area);
-        if self.raw[0x1D] == 0 {
-            self.raw[0x1D] = 1; // SAVE_VERSION = 1
+        self.raw[0x1C] = 0; // b1C
+        self.raw[0x1D] = 1; // SAVE_VERSION = 1
+        self.raw[0x1E] = self.raw[SAVE_SUMMARY_SIZE + OFF_ALTERNATE_PORTRAIT];
+        // Originating language flag: strictly mirror SaveMenu.options SAVE_OPTION_ENGLISH (bit 16)
+        self.raw[0x1F] = ((self.menu_options() >> 16) & 1) as u8;
+
+        // Copy raw Tidus name bytes verbatim from SaveData.names[0] (0x634C, up to NUL)
+        // into SaveSummary.name (0x20..0x40) so JP/EN encoding is NEVER mangled.
+        let body_name_off = SAVE_SUMMARY_SIZE + OFF_NAMES;
+        let name_slice = &self.raw[body_name_off..body_name_off + 0x14];
+        if name_slice[0] != 0 {
+            let len = name_slice.iter().position(|&b| b == 0).unwrap_or(0x13);
+            let copy_bytes = name_slice[..len].to_vec();
+            self.raw[0x20..0x40].fill(0);
+            self.raw[0x20..0x20 + copy_bytes.len()].copy_from_slice(&copy_bytes);
         }
-        // Recalculate exact FFX CRC16
+
+        // Recalculate exact FFX CRC16 (TkCalcCrc16)
         let crc = self.compute_crc16();
         self.wr_u16(0x1A, crc);
         self.wr_u32(SAVE_SUMMARY_SIZE + OFF_CHECKSUM, crc as u32);
@@ -389,6 +431,22 @@ impl FfxSave {
     }
     pub fn set_slot(&mut self, slot: u8) {
         self.raw[0x04] = slot;
+    }
+
+    /// Whether a Japanese disc was set to English. The other versions of the game leave this off.
+    pub fn is_english_encoding(&self) -> bool {
+        (self.menu_options() >> 16) & 1 != 0
+    }
+
+    pub fn set_english_encoding(&mut self, english: bool) {
+        let mut opts = self.menu_options();
+        if english {
+            opts |= 1 << 16;
+        } else {
+            opts &= !(1 << 16);
+        }
+        self.set_menu_options(opts);
+        self.raw[0x1F] = if english { 1 } else { 0 };
     }
 
     pub fn tidus_name(&self) -> String {
@@ -947,5 +1005,20 @@ mod tests {
         let reloaded = FfxSave::from_bytes(&out).unwrap();
         assert!(reloaded.checksum_valid());
         assert_eq!(reloaded.gil(), 99999);
+    }
+
+    #[test]
+    fn jp_encoded_name_bytes_preserved_verbatim_on_sync() {
+        let mut raw = vec![0u8; SAVE_FILE_SIZE];
+        // Simulated JP-encoded Tidus name in SaveData.names[0] with SAVE_OPTION_ENGLISH == 0
+        let jp_bytes = [0x92u8, 0xA1, 0x8F, 0x90, 0x00];
+        let body_off = SAVE_SUMMARY_SIZE + OFF_NAMES;
+        raw[body_off..body_off + jp_bytes.len()].copy_from_slice(&jp_bytes);
+        let mut save = FfxSave::from_bytes(&raw).unwrap();
+        save.set_gil(50000);
+        save.sync_summary_and_checksum();
+        assert_eq!(&save.raw[0x20..0x20 + jp_bytes.len()], &jp_bytes);
+        assert_eq!(save.raw[0x1F], 0); // language == 0 (JP)
+        assert!(save.checksum_valid());
     }
 }

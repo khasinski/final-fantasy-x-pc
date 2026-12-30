@@ -571,10 +571,15 @@ impl FfxSaveEditorApp {
         let Some(slot) = self.slot_mut() else {
             return then;
         };
+        let japanese = slot.japanese();
         let save = &mut slot.save;
-        let mut name = save.tidus_name();
-        if rows.edit("Name", "What the main character is called.", &mut name, "Tidus", false) {
-            save.set_tidus_name(&name);
+        if !japanese {
+            let mut name = save.tidus_name();
+            if rows.edit("Name", "What the main character is called.", &mut name, "Tidus", false) {
+                save.set_tidus_name(&name);
+            }
+        } else {
+            rows.info("Name", JAPANESE, "Japanese");
         }
         let mut gil = save.gil() as i64;
         if rows.number("Gil", "Money. Click the number to type.", &mut gil, Number::new(0..=999_999_999).max(99_999_999)) {
@@ -1060,10 +1065,11 @@ impl FfxSaveEditorApp {
             }
             return Then::Nothing;
         }
+        let (japanese, from_japan) = (slot.japanese(), slot.from_japan());
         let save = &mut slot.save;
         match over {
-            Over::Story => story_window(rows, save),
-            Over::Member => member_window(rows, save, member),
+            Over::Story => story_window(rows, save, from_japan),
+            Over::Member => member_window(rows, save, member, japanese),
             Over::RawItems => raw_items_window(rows, save),
             Over::Gear(i) => return gear_window(rows, save, *i),
             _ => {}
@@ -1245,7 +1251,15 @@ macro_rules! value {
     }};
 }
 
-fn story_window(rows: &mut Rows, save: &mut FfxSave) {
+const JAPANESE: &str = "Japanese names stay as they are. This window cannot write them.";
+
+fn story_window(rows: &mut Rows, save: &mut FfxSave, from_japan: bool) {
+    if from_japan {
+        let mut english = save.is_english_encoding();
+        if rows.switch("Text of the game", "Names that were typed in the other language become unreadable.", &mut english, ["Japanese", "English"]) {
+            save.set_english_encoding(english);
+        }
+    }
     let mut story = save.story_progress();
     if value!(rows, "Story progress", "The counter the scenes look at. It is 42 at the first sphere and 3210 near the end.", story, 0..=9999) {
         save.set_story_progress(story);
@@ -1272,10 +1286,12 @@ fn story_window(rows: &mut Rows, save: &mut FfxSave) {
     rows.info("Checksum", "The game refuses a save whose checksum is wrong. Saving always writes the right one.", state);
 }
 
-fn member_window(rows: &mut Rows, save: &mut FfxSave, id: usize) {
+fn member_window(rows: &mut Rows, save: &mut FfxSave, id: usize, japanese: bool) {
     let mut m = save.party_member(id);
     let mut changed = false;
-    if id >= 8 || id == 7 {
+    if (id >= 8 || id == 7) && japanese {
+        rows.info("Name", JAPANESE, "Japanese");
+    } else if id >= 8 || id == 7 {
         let mut name = save.character_name(id);
         if rows.edit("Name", "The name in the menus and in battle.", &mut name, CHARACTER_NAMES[id], false) {
             save.set_character_name(id, &name);
