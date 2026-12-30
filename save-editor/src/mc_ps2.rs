@@ -26,6 +26,7 @@ const MODE_FILE: u16 = 0x0010;
 const MODE_DIR: u16 = 0x0020;
 const MODE_EXISTS: u16 = 0x8000;
 const MODE_PS2: u16 = 0x0400;
+const MODE_CLOSED: u16 = 0x0080;
 
 #[derive(Debug, Clone)]
 pub struct Ps2SaveSlotInfo {
@@ -374,15 +375,26 @@ impl Ps2MemCard {
         let dir_clusters = self.alloc_clusters(2)?;
         let dir_start = dir_clusters[0];
 
+        // The place in the root directory: that of a deleted entry, or a new one at the end
+        let mut root_entries = self.read_dir_entries(self.rootdir_cluster, None)?;
+        let root_index = root_entries
+            .iter()
+            .skip(2)
+            .position(|e| (u16::from_le_bytes([e[0], e[1]]) & MODE_EXISTS) == 0)
+            .map_or(root_entries.len(), |i| i + 2);
+
         let mut dir_buf = vec![0u8; 4 * 512];
         // Entry 0: '.'
         fill_dir_entry(
             &mut dir_buf[0..512],
             MODE_EXISTS | MODE_DIR | MODE_PS2 | MODE_READ | MODE_WRITE | MODE_EXEC,
-            4,
             0,
+            self.rootdir_cluster,
             ".",
         );
+        // The console finds the folder's entry in its parent through this number, for example when the game adds a
+        // file to the folder.
+        dir_buf[20..24].copy_from_slice(&(root_index as u32).to_le_bytes());
         // Entry 1: '..'
         fill_dir_entry(
             &mut dir_buf[512..1024],
@@ -394,7 +406,7 @@ impl Ps2MemCard {
         // Entry 2: 'icon.sys'
         fill_dir_entry(
             &mut dir_buf[1024..1536],
-            MODE_EXISTS | MODE_FILE | MODE_PS2 | MODE_READ | MODE_WRITE,
+            MODE_EXISTS | MODE_FILE | MODE_PS2 | MODE_CLOSED | MODE_READ | MODE_WRITE | MODE_EXEC,
             icon_sys.len() as u32,
             icon_sys_cluster,
             "icon.sys",
@@ -402,7 +414,7 @@ impl Ps2MemCard {
         // Entry 3: save file
         fill_dir_entry(
             &mut dir_buf[1536..2048],
-            MODE_EXISTS | MODE_FILE | MODE_PS2 | MODE_READ | MODE_WRITE,
+            MODE_EXISTS | MODE_FILE | MODE_PS2 | MODE_CLOSED | MODE_READ | MODE_WRITE | MODE_EXEC,
             bytes.len() as u32,
             save_cluster,
             &dir_name,
@@ -410,7 +422,6 @@ impl Ps2MemCard {
         self.write_chain_in_place(dir_start, &dir_buf)?;
 
         // Append directory entry to root directory
-        let mut root_entries = self.read_dir_entries(self.rootdir_cluster, None)?;
         let mut new_ent = vec![0u8; 512];
         fill_dir_entry(
             &mut new_ent,
@@ -420,13 +431,8 @@ impl Ps2MemCard {
             &dir_name,
         );
 
-        // Reuse any deleted slot in root dir, or append
-        if let Some(slot_ent) = root_entries
-            .iter_mut()
-            .skip(2)
-            .find(|e| (u16::from_le_bytes([e[0], e[1]]) & MODE_EXISTS) == 0)
-        {
-            *slot_ent = new_ent;
+        if root_index < root_entries.len() {
+            root_entries[root_index] = new_ent;
             let flat: Vec<u8> = root_entries.into_iter().flatten().collect();
             self.write_chain_in_place(self.rootdir_cluster, &flat)?;
         } else {
@@ -465,6 +471,9 @@ fn fill_dir_entry(dst: &mut [u8], mode: u16, length: u32, cluster: u32, name: &s
     dst[0..2].copy_from_slice(&mode.to_le_bytes());
     dst[4..8].copy_from_slice(&length.to_le_bytes());
     dst[16..20].copy_from_slice(&cluster.to_le_bytes());
+    let now = console_time();
+    dst[8..16].copy_from_slice(&now); // created
+    dst[24..32].copy_from_slice(&now); // modified
     let nb = name.as_bytes();
     let n = nb.len().min(31);
     dst[0x40..0x40 + n].copy_from_slice(&nb[..n]);
@@ -483,38 +492,118 @@ fn parse_slot_from_name(dir_name: &str) -> Option<u8> {
     }
 }
 
-/// Standard PS2 NAND Memory Card Hamming ECC: 3 bytes per 128-byte chunk (12 bytes + 4 zero bytes).
+/// The time as the console writes it: second, minute, hour, day, month, year, in Japan's time zone.
+fn console_time() -> [u8; 8] {
+    let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let t = unix + 9 * 3600;
+    // Days to a date, with years that begin in March (Howard Hinnant's civil_from_days)
+    let z = t / 86400 + 719_468;
+    let (era, doe) = (z / 146_097, z % 146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = (yoe + era * 400 + u64::from(month <= 2)) as u16;
+    let [low, high] = year.to_le_bytes();
+    [0, (t % 60) as u8, (t / 60 % 60) as u8, (t / 3600 % 24) as u8, day as u8, month as u8, low, high]
+}
+
+/// The error correction of the PS2 memory card: 3 bytes for each 128 of the page, then 4 zero bytes. The console refuses
+/// pages where it is wrong.
 fn compute_ps2_page_ecc(page: &[u8]) -> [u8; PAGE_ECC_SIZE] {
     let mut ecc = [0u8; PAGE_ECC_SIZE];
-    for chunk in 0..4 {
-        let slice = &page[chunk * 128..(chunk + 1) * 128];
-        let (c, l0, l1) = hamming_128(slice);
-        ecc[chunk * 3] = c;
-        ecc[chunk * 3 + 1] = l0;
-        ecc[chunk * 3 + 2] = l1;
+    for (chunk, out) in page.chunks_exact(128).zip(ecc.chunks_exact_mut(3)) {
+        out.copy_from_slice(&hamming_128(chunk));
     }
     ecc
 }
 
-fn hamming_128(data: &[u8]) -> (u8, u8, u8) {
-    let mut cp: u8 = 0;
-    let mut lp0: u8 = 0;
-    let mut lp1: u8 = 0;
+fn hamming_128(data: &[u8]) -> [u8; 3] {
+    const COLUMNS: [u8; 7] = [0x55, 0x33, 0x0F, 0x00, 0xAA, 0xCC, 0xF0];
+    let (mut column, mut line0, mut line1) = (0x77u8, 0x7Fu8, 0x7Fu8);
     for (i, &b) in data.iter().enumerate() {
-        let p = (b.count_ones() & 1) as u8;
-        // Column parity bits
-        let mut col = 0u8;
-        if ((b & 0xAA).count_ones() & 1) != 0 { col |= 0x01; }
-        if ((b & 0x55).count_ones() & 1) != 0 { col |= 0x02; }
-        if ((b & 0xCC).count_ones() & 1) != 0 { col |= 0x04; }
-        if ((b & 0x33).count_ones() & 1) != 0 { col |= 0x08; }
-        if ((b & 0xF0).count_ones() & 1) != 0 { col |= 0x10; }
-        if ((b & 0x0F).count_ones() & 1) != 0 { col |= 0x20; }
-        cp ^= col;
-        if p != 0 {
-            lp0 ^= i as u8;
-            lp1 ^= !(i as u8);
+        for (bit, mask) in COLUMNS.iter().enumerate() {
+            column ^= ((b & mask).count_ones() as u8 & 1) << bit;
+        }
+        if b.count_ones() & 1 != 0 {
+            line0 ^= !(i as u8);
+            line1 ^= i as u8;
         }
     }
-    (cp & 0x3F, lp0 & 0x7F, lp1 & 0x7F)
+    [column, line0 & 0x7F, line1 & 0x7F]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A formatted, empty card as the console leaves it: superblock, FAT and a root directory of "." and "..".
+    fn blank() -> Ps2MemCard {
+        let mut data = vec![0xFFu8; STANDARD_ECC_CARD_SIZE];
+        let mut block = [0xFFu8; 512];
+        block[..28].copy_from_slice(PS2_MC_MAGIC);
+        block[40..44].copy_from_slice(&[0, 2, 2, 0]); // 512 bytes in a page, 2 pages in a cluster
+        for (i, v) in [8192u32, 41, 8135, 0].iter().enumerate() {
+            block[48 + i * 4..52 + i * 4].copy_from_slice(&v.to_le_bytes());
+        }
+        block[80..208].fill(0);
+        block[80..84].copy_from_slice(&8u32.to_le_bytes());
+        data[..512].copy_from_slice(&block);
+        let mut card = Ps2MemCard::from_bytes(data).unwrap();
+        card.write_page(0, &block);
+        let list: Vec<u8> = (0..256u32).flat_map(|i| if i < 32 { 9 + i } else { u32::MAX }.to_le_bytes()).collect();
+        card.write_cluster(8, &list);
+        for i in 0..32 {
+            card.write_cluster(9 + i, &FAT_FREE.to_le_bytes().repeat(256));
+        }
+        card.set_fat(0, FAT_END_OF_CHAIN).unwrap();
+        let mut root = vec![0u8; 1024];
+        fill_dir_entry(&mut root[..512], 0x8427, 2, 0, ".");
+        fill_dir_entry(&mut root[512..], 0xA426, 0, 0, "..");
+        card.write_cluster(41, &root);
+        card
+    }
+
+    #[test]
+    fn error_correction_matches_a_real_card() {
+        assert_eq!(hamming_128(&[0xFF; 128]), [0x77, 0x7F, 0x7F]);
+        assert_eq!(hamming_128(&[0; 128]), [0x77, 0x7F, 0x7F]);
+        let mut one = [0u8; 128];
+        one[5] = 1;
+        assert_eq!(hamming_128(&one), [0x70, 0x05, 0x7A]);
+        let mut root = [0u8; 128]; // "." of the root directory of a card that a console formatted
+        for (i, b) in [(0, 0x27), (1, 0x84), (4, 0x04), (9, 0x35), (10, 0x23), (11, 0x05), (12, 0x0F), (13, 0x0C), (14, 0xEA), (15, 0x07), (25, 0x1A), (26, 0x19), (27, 0x06), (28, 0x0F), (29, 0x0C), (30, 0xEA), (31, 0x07), (64, 0x2E)] {
+            root[i] = b;
+        }
+        assert_eq!(hamming_128(&root), [0x44, 0x72, 0x72]);
+    }
+
+    #[test]
+    fn folders_know_their_place_in_the_root() {
+        let mut card = blank();
+        let mut save = FfxSave::from_bytes(&vec![0u8; SAVE_FILE_SIZE]).unwrap();
+        for slot in 0..3 {
+            card.write_ffx_save(SaveRegion::Pal, slot, &mut save).unwrap();
+        }
+        let root = card.read_dir_entries(0, None).unwrap();
+        assert_eq!(root.len(), 5);
+        // Delete the second save as the console does, and add another in its place.
+        let mut entry = root[3].clone();
+        entry[1] &= 0x7F;
+        let flat: Vec<u8> = root.iter().enumerate().flat_map(|(i, e)| if i == 3 { &entry } else { e }.clone()).collect();
+        card.write_chain_in_place(0, &flat).unwrap();
+        card.write_ffx_save(SaveRegion::Pal, 7, &mut save).unwrap();
+        let root = card.read_dir_entries(0, None).unwrap();
+        assert_eq!(root.len(), 5);
+        assert_eq!(read_cstr(&root[3][0x40..0x60]), "BESCES-50490FF090607");
+        for (i, entry) in root.iter().enumerate().skip(2) {
+            let u32_at = |e: &[u8], at: usize| u32::from_le_bytes(e[at..at + 4].try_into().unwrap());
+            let inside = card.read_dir_entries(u32_at(entry, 16), Some(4)).unwrap();
+            assert_eq!(read_cstr(&inside[0][0x40..0x60]), ".");
+            assert_eq!([4, 16, 20].map(|at| u32_at(&inside[0], at)), [0, 0, i as u32]);
+            assert!((1..=12).contains(&inside[2][13]) && inside[2][15] == 7, "date");
+        }
+        assert_eq!(card.list_ffx_saves().unwrap().len(), 3);
+    }
 }
