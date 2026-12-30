@@ -442,6 +442,7 @@ typedef struct SeqTrack {
     u32 adsrVal;    /* override values for masked bits */
     int core;       /* 0 for BGM, 1 for SE */
     u32 flags;
+    int legato;     /* 0x2A tie/slur active: subsequent notes update pitch without re-triggering KON */
     int active;
     int seType;
     int seId;
@@ -621,6 +622,17 @@ static void trackNoteOn(SeqTrack *t, int masterVol, int muted)
     if (!t->bank || !getTone(t->bank, t->prog, t->lastNote, t->lastVel, &tone)) {
         return;
     }
+    if (t->legato) {
+        for (int i = 0; i < 24; i++) {
+            VoiceAlloc *ea = &s_VoicePool[t->core][i];
+            if (ea->owner == t && !ea->released) {
+                u16 p = calcSpuPitch(t->lastNote, ea->pitchOff, t->transpose, t->detune, t->pitchBend, t->bendRange);
+                ea->note = t->lastNote;
+                spuSetVoiceReg(t->core, i, 2, p);
+                return;
+            }
+        }
+    }
     v = allocHwVoice(t->core);
     va = &s_VoicePool[t->core][v];
     va->owner = t;
@@ -770,7 +782,13 @@ static void execOpcode(BgmSeq *seq, SeqTrack *t, int masterVol, int muted)
         break;
     case 0x01: /* Measure marker */
     case 0x03: /* NOP */
-    case 0x29: case 0x2A: case 0x2B: /* Portamento switches */
+    case 0x29: /* Portamento/legato off */
+        t->legato = 0;
+        break;
+    case 0x2A: /* Portamento/legato on */
+        t->legato = 1;
+        break;
+    case 0x2B: /* Portamento switch */
     case 0x2E: case 0x2F: /* Reverb off/on */
     case 0x41: case 0x49: case 0x51: /* LFO off */
     case 0x60: case 0x61: case 0x64: case 0x65: case 0x68: case 0x69:
@@ -1574,6 +1592,7 @@ static void execPacketCommand(const u32 *w)
     case 0x00: /* SqsAllVoiceTerminate */
         stopBgmSlot(0);
         stopBgmSlot(1);
+        stopSe(-1, -1);
         stopVoice();
         s_Straight.active = 0;
         spuKeyOff(0, 0x00FFFFFFu);
@@ -1945,8 +1964,8 @@ static void sequencerTick(void)
             stopBgmSlot(s);
         }
     }
-    /* SE tracks run at 60 Hz (every 4th 240 Hz tick) */
-    if (++s_SeTickDiv >= 4) {
+    /* SE tracks run at 80 Hz (every 3rd 240 Hz tick = 600 samples/tick, matching IOPSOUND.IRX) */
+    if (++s_SeTickDiv >= 3) {
         s_SeTickDiv = 0;
         for (int i = 0; i < MAX_SE_TRACKS; i++) {
             SeqTrack *t = &s_SeTracks[i];
