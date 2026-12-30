@@ -5,7 +5,7 @@
  * file tables, which differ per language. At the end is a separate printf replacement that keeps the last 128 lines. */
 #include "common.h"
 #include "file_source.h"
-#ifdef FFX_HOST
+#ifndef __mips__
 #include "ffx_features.h"
 extern void ffxLog(const char *format, ...);
 extern void SndStopStream(void);
@@ -1123,7 +1123,7 @@ int CdNextReadIndex(int index)
 static __inline__ int cdCheckQueue(void)
 {
     int i;
-#ifdef FFX_HOST
+#ifndef __mips__
     static int s_LoggedStandbyRead;
     if (TkSndIsStandbyVoice() == 0) {
         s_LoggedStandbyRead = 0;
@@ -1133,7 +1133,7 @@ static __inline__ int cdCheckQueue(void)
     for (i = 0; i < CD_QUEUE_LENGTH; i++) {
         if (g_CdChannels[i].active != 0) {
             if (TkSndIsStandbyVoice() != 0) {
-#ifdef FFX_HOST
+#ifndef __mips__
                 /* On PC, disc reads are random-access file I/O with no DVD laser seek conflict.
                  * Do not abort with movie_err(0x642); log once and let the read complete. */
                 if (!s_LoggedStandbyRead) {
@@ -1195,7 +1195,7 @@ int CdReadSync(int mode)
         for (i = 0; i < CD_QUEUE_LENGTH; i++) {
             if (g_CdChannels[i].active != 0) {
                 if (TkSndIsStandbyVoice() != 0) {
-#ifdef FFX_HOST
+#ifndef __mips__
                     static int s_LoggedStandbySync;
                     if (!s_LoggedStandbySync) {
                         ffxLog("cd: CdReadSync(1) while voice is in standby (0x67E), continuing");
