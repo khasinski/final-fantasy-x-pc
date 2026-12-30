@@ -115,7 +115,8 @@ Build a redistributable bundle (and on macOS, sign with Developer ID and notariz
 python3 tools/package.py --target macos-arm64 --build build --version 0.1-alpha \
   --editor save-editor/target/release/ffx-save-editor
 
-# Signed & notarized macOS release
+# Signed & notarized macOS release. SDL3 of Homebrew only runs on the system it was made for, so build a static one
+# (-DSDL_SHARED=OFF -DSDL_STATIC=ON) and then the game, both with -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0
 python3 tools/package.py --target macos-arm64 --build build --version 0.1-alpha \
   --editor save-editor/target/release/ffx-save-editor \
   --sign-identity "Developer ID Application: Your Name (TEAMID)"

@@ -9,7 +9,7 @@ Usage:
 
 --editor PATH adds the save editor (cargo build --release in save-editor), which the Escape menu opens.
 """
-import argparse, os, shutil, stat, subprocess, sys, tarfile, zipfile
+import argparse, os, re, shutil, stat, subprocess, sys, tarfile, zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -128,6 +128,15 @@ Keyboard shortcuts:
 """
 
 
+def check_macos_version(binary):
+    """A release must start on the oldest system that its Info.plist names, not only on the one it was built on."""
+    promised = re.search(r"LSMinimumSystemVersion</key>\s*<string>([\d.]+)", INFO_PLIST)[1]
+    needed = re.search(r"minos ([\d.]+)", subprocess.run(["otool", "-l", binary], capture_output=True, text=True).stdout)[1]
+    if [int(n) for n in needed.split(".")] > [int(n) for n in promised.split(".")]:
+        sys.exit(f"{binary} needs macOS {needed}, the package promises {promised}: "
+                 f"build it, and SDL3, with -DCMAKE_OSX_DEPLOYMENT_TARGET={promised}")
+
+
 def write_app(app, executable, name, version):
     """An application bundle without libraries. Returns its Contents."""
     contents = os.path.join(app, "Contents")
@@ -176,6 +185,8 @@ def package_macos(build_dir, out_dir, version, archive, sign_identity=None, edit
         subprocess.run(["install_name_tool", "-change", sdl3, f"@executable_path/../Frameworks/{sdl_name}", dst_exe], check=True)
 
     if sign_identity:
+        for binary in filter(None, (dst_exe, dst_sdl, editor)):
+            check_macos_version(binary)
         if dst_sdl:
             subprocess.run(["codesign", "--force", "--options", "runtime", "--timestamp",
                             "--sign", sign_identity, dst_sdl], check=True)
