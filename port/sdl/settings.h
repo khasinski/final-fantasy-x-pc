@@ -33,6 +33,7 @@ typedef struct Settings {
     int pauseInBackground;
     int checkUpdates;           /* 1: check GitHub at most once per day for a newer release */
     int64_t lastUpdateCheck;    /* Unix timestamp (seconds) of the last background update check */
+    char lastUpdateTag[64];     /* cached newer release tag from the last successful check */
     int buttonPrompts;          /* PROMPTS_* */
     int vibration;              /* 0 to VIBRATION_STEPS */
     /* Quality of Life */

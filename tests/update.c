@@ -106,9 +106,56 @@ static int testJsonParsing(void)
     return 0;
 }
 
+static int testScheduleAndCache(void)
+{
+    const int64_t now = 1767312000;
+    char cached[UPDATE_TAG_MAX];
+    int64_t ts;
+
+    /* Missing, expired, or future timestamps must allow checking */
+    CHECK(updateShouldCheck(now, 0));
+    CHECK(updateShouldCheck(now, -10));
+    CHECK(!updateShouldCheck(now, now - UPDATE_CHECK_INTERVAL_SEC + 1));
+    CHECK(updateShouldCheck(now, now - UPDATE_CHECK_INTERVAL_SEC));
+    CHECK(updateShouldCheck(now, now + 60));
+
+    /* Success waits 24h; failure retries after 1h */
+    ts = updateNextCheckTimestamp(now, 1);
+    CHECK(!updateShouldCheck(now + UPDATE_RETRY_INTERVAL_SEC, ts));
+    CHECK(updateShouldCheck(now + UPDATE_CHECK_INTERVAL_SEC, ts));
+    ts = updateNextCheckTimestamp(now, 0);
+    CHECK(!updateShouldCheck(now + UPDATE_RETRY_INTERVAL_SEC - 1, ts));
+    CHECK(updateShouldCheck(now + UPDATE_RETRY_INTERVAL_SEC, ts));
+
+    /* Cached tag: keep when valid & newer; clear when upgraded, equal, invalid, or local dev */
+    strcpy(cached, "v0.3.3-alpha");
+    CHECK(updateApplyCachedTag("0.3.2-alpha", cached, sizeof(cached)) == 1);
+    CHECK(strcmp(cached, "v0.3.3-alpha") == 0);
+
+    strcpy(cached, "v0.3.2");
+    CHECK(updateApplyCachedTag("0.3.2", cached, sizeof(cached)) == -1);
+    CHECK(cached[0] == '\0');
+
+    strcpy(cached, "v0.3.1");
+    CHECK(updateApplyCachedTag("0.3.2", cached, sizeof(cached)) == -1);
+    CHECK(cached[0] == '\0');
+
+    strcpy(cached, "v0.3.9/evil");
+    CHECK(updateApplyCachedTag("0.3.2", cached, sizeof(cached)) == -1);
+    CHECK(cached[0] == '\0');
+
+    strcpy(cached, "v0.3.9");
+    CHECK(updateApplyCachedTag("dev", cached, sizeof(cached)) == -1);
+    CHECK(cached[0] == '\0');
+
+    cached[0] = '\0';
+    CHECK(updateApplyCachedTag("0.3.2", cached, sizeof(cached)) == 0);
+    return 0;
+}
+
 int main(void)
 {
-    if (testVersions() || testTagsAndUrls() || testJsonParsing()) {
+    if (testVersions() || testTagsAndUrls() || testJsonParsing() || testScheduleAndCache()) {
         return 1;
     }
     printf("passed\n");

@@ -314,6 +314,50 @@ int updateBuildReleaseUrl(const char *tag, char *urlOut, size_t urlOutSize)
     return 0;
 }
 
+int updateShouldCheck(int64_t now, int64_t lastCheck)
+{
+    if (now <= 0) {
+        return 1;
+    }
+    /* Treat missing or future timestamps as never checked. */
+    if (lastCheck <= 0 || lastCheck > now) {
+        return 1;
+    }
+    return (now - lastCheck) >= UPDATE_CHECK_INTERVAL_SEC;
+}
+
+int64_t updateNextCheckTimestamp(int64_t now, int succeeded)
+{
+    int64_t backoff;
+
+    if (now <= 0) {
+        return 0;
+    }
+    if (succeeded) {
+        return now;
+    }
+    /* Retry failed checks after UPDATE_RETRY_INTERVAL_SEC instead of waiting a full day. */
+    backoff = UPDATE_CHECK_INTERVAL_SEC - UPDATE_RETRY_INTERVAL_SEC;
+    return now > backoff ? (now - backoff) : 0;
+}
+
+int updateApplyCachedTag(const char *localVersion, char *cachedTag, size_t cachedTagCap)
+{
+    if (!cachedTag || cachedTagCap == 0) {
+        return 0;
+    }
+    cachedTag[cachedTagCap - 1] = '\0';
+    if (!cachedTag[0]) {
+        return 0;
+    }
+    if (localVersion && updateVersionHasNumber(localVersion) &&
+        updateTagValid(cachedTag) && updateVersionCompare(cachedTag, localVersion) > 0) {
+        return 1;
+    }
+    cachedTag[0] = '\0';
+    return -1;
+}
+
 #ifndef FFX_UPDATE_NO_NET
 
 #include <SDL3/SDL.h>
@@ -408,6 +452,7 @@ enum {
     FFX_CURLOPT_SSL_VERIFYPEER = 64,
     FFX_CURLOPT_CONNECTTIMEOUT = 78,
     FFX_CURLOPT_SSL_VERIFYHOST = 81,
+    FFX_CURLOPT_NOSIGNAL = 99,
     FFX_CURLINFO_RESPONSE_CODE = 0x200002
 };
 
@@ -480,6 +525,7 @@ int updateHttpsGet(const char *url, const char *userAgent, char *buf, size_t cap
     pSetopt(curl, FFX_CURLOPT_CONNECTTIMEOUT, 5L);
     pSetopt(curl, FFX_CURLOPT_SSL_VERIFYPEER, 1L);
     pSetopt(curl, FFX_CURLOPT_SSL_VERIFYHOST, 2L);
+    pSetopt(curl, FFX_CURLOPT_NOSIGNAL, 1L);
     pSetopt(curl, FFX_CURLOPT_FOLLOWLOCATION, 0L);
     pSetopt(curl, FFX_CURLOPT_WRITEFUNCTION, curlWriteCb);
     pSetopt(curl, FFX_CURLOPT_WRITEDATA, &cb);
@@ -502,6 +548,10 @@ int updateHttpsGet(const char *url, const char *userAgent, char *buf, size_t cap
 
 static SDL_AtomicInt s_Started;
 static SDL_AtomicInt s_Ready;
+static SDL_AtomicInt s_Completed;
+static int s_ResultStatus; /* 1: newer tag found, 2: up to date, 3: request failed */
+static int64_t s_ResultTimestamp;
+static char s_ResultTag[UPDATE_TAG_MAX];
 static char s_AvailableTag[UPDATE_TAG_MAX];
 static char s_LocalVersion[UPDATE_TAG_MAX];
 
@@ -510,38 +560,60 @@ static int SDLCALL updateWorker(void *unused)
     char *body;
     size_t len = 0;
     char tag[UPDATE_TAG_MAX];
+    int64_t now;
 
     (void)unused;
     body = (char *)malloc(UPDATE_MAX_BODY);
     if (!body) {
+        now = (int64_t)time(NULL);
+        s_ResultStatus = 3;
+        s_ResultTag[0] = '\0';
+        s_ResultTimestamp = updateNextCheckTimestamp(now, 0);
+        SDL_SetAtomicInt(&s_Completed, 1);
         return 0;
     }
     if (updateHttpsGet(RELEASE_API_URL, RELEASE_USER_AGENT, body, UPDATE_MAX_BODY, &len) == 0 &&
-        updateParseReleaseJson(body, len, tag, sizeof(tag)) == 0 &&
-        updateVersionCompare(tag, s_LocalVersion) > 0) {
-        SDL_strlcpy(s_AvailableTag, tag, sizeof(s_AvailableTag));
-        SDL_SetAtomicInt(&s_Ready, 1);
+        updateParseReleaseJson(body, len, tag, sizeof(tag)) == 0) {
+        now = (int64_t)time(NULL);
+        s_ResultTimestamp = updateNextCheckTimestamp(now, 1);
+        if (updateVersionCompare(tag, s_LocalVersion) > 0) {
+            SDL_strlcpy(s_ResultTag, tag, sizeof(s_ResultTag));
+            s_ResultStatus = 1;
+        } else {
+            s_ResultTag[0] = '\0';
+            s_ResultStatus = 2;
+        }
+    } else {
+        now = (int64_t)time(NULL);
+        s_ResultTag[0] = '\0';
+        s_ResultTimestamp = updateNextCheckTimestamp(now, 0);
+        s_ResultStatus = 3;
     }
     free(body);
+    SDL_SetAtomicInt(&s_Completed, 1);
     return 0;
 }
 
-int updateStartCheck(const char *localVersion, int64_t *lastCheckInOut)
+int updateStartCheck(const char *localVersion, int64_t lastCheck, const char *cachedTag)
 {
     int64_t now;
     SDL_Thread *th;
 
-    if (!localVersion || !updateVersionHasNumber(localVersion) || !lastCheckInOut) {
+    if (!localVersion || !updateVersionHasNumber(localVersion)) {
         return 0;
     }
+    if (cachedTag && cachedTag[0] && updateTagValid(cachedTag) &&
+        updateVersionCompare(cachedTag, localVersion) > 0) {
+        SDL_strlcpy(s_AvailableTag, cachedTag, sizeof(s_AvailableTag));
+        SDL_SetAtomicInt(&s_Ready, 1);
+    }
     now = (int64_t)time(NULL);
-    if (now > 0 && *lastCheckInOut > 0 && (now - *lastCheckInOut) < UPDATE_CHECK_INTERVAL_SEC) {
+    if (!updateShouldCheck(now, lastCheck)) {
         return 0;
     }
     if (!SDL_CompareAndSwapAtomicInt(&s_Started, 0, 1)) {
         return 0;
     }
-    *lastCheckInOut = now;
     SDL_strlcpy(s_LocalVersion, localVersion, sizeof(s_LocalVersion));
     th = SDL_CreateThread(updateWorker, "ffx-update", NULL);
     if (th) {
@@ -549,6 +621,30 @@ int updateStartCheck(const char *localVersion, int64_t *lastCheckInOut)
         return 1;
     }
     return 0;
+}
+
+int updatePollResult(int64_t *lastCheckOut, char *tagOut, size_t tagOutSize)
+{
+    if (!SDL_CompareAndSwapAtomicInt(&s_Completed, 1, 0)) {
+        return 0;
+    }
+    if (lastCheckOut) {
+        *lastCheckOut = s_ResultTimestamp;
+    }
+    if (s_ResultStatus == 1) {
+        SDL_strlcpy(s_AvailableTag, s_ResultTag, sizeof(s_AvailableTag));
+        SDL_SetAtomicInt(&s_Ready, 1);
+        if (tagOut && tagOutSize > 0) {
+            SDL_strlcpy(tagOut, s_ResultTag, tagOutSize);
+        }
+    } else if (s_ResultStatus == 2) {
+        s_AvailableTag[0] = '\0';
+        SDL_SetAtomicInt(&s_Ready, 0);
+        if (tagOut && tagOutSize > 0) {
+            tagOut[0] = '\0';
+        }
+    }
+    return 1;
 }
 
 int updateGetAvailable(char *tagOut, size_t tagOutSize)

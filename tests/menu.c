@@ -232,6 +232,7 @@ static void file(void)
 
     a.fullscreen = 1, a.aspect = 3, a.resolution = 4, a.fpsCap = FPS_120, a.interpolate = 1, a.volume = 7, a.speed = 5, a.pal60 = 1,
     a.checkUpdates = 0, a.lastUpdateCheck = 1767225600,
+    strcpy(a.lastUpdateTag, "v0.3.3-alpha"),
     a.buttonPrompts = PROMPTS_XBOX,
     a.cutsceneSkip = 1, a.encounters = 2, a.sharedAp = 1, a.alwaysSensor = 1, a.autosave = 1,
     a.fastSphereGrid = 1, a.lightningHud = 1, a.capture10x = 1, a.boostDrops = 1, a.luluOverdriveFix = 1,

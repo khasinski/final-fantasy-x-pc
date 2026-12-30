@@ -212,9 +212,17 @@ void sdlSettingsStart(int interactive)
 #endif
     if (sdlSettings.checkUpdates && ffxOptions.window && ffxOptions.vsyncs == 0 &&
         ffxOptions.frames == 0 && !ffxOptions.padScript && !ffxOptions.probe && !ffxOptions.effects) {
-        if (updateStartCheck(FFX_VERSION, &sdlSettings.lastUpdateCheck)) {
+        if (updateApplyCachedTag(FFX_VERSION, sdlSettings.lastUpdateTag, sizeof(sdlSettings.lastUpdateTag)) < 0) {
             sdlSettingsSave();
         }
+        updateStartCheck(FFX_VERSION, sdlSettings.lastUpdateCheck, sdlSettings.lastUpdateTag);
+    }
+}
+
+void sdlUpdatePoll(void)
+{
+    if (updatePollResult(&sdlSettings.lastUpdateCheck, sdlSettings.lastUpdateTag, sizeof(sdlSettings.lastUpdateTag))) {
+        sdlSettingsSave();
     }
 }
 
@@ -869,6 +877,7 @@ void sdlMenuRun(SDL_Window *window)
     }
     s_Menu.detectedPrompts = sdlGamepadPromptStyle();
     s_Menu.debugDiscMask = ffxDebugDiscMask();
+    sdlUpdatePoll();
     s_Menu.updateTag[0] = 0;
     if (sdlSettings.checkUpdates) {
         updateGetAvailable(s_Menu.updateTag, sizeof(s_Menu.updateTag));
@@ -884,8 +893,16 @@ void sdlMenuRun(SDL_Window *window)
         repeat();
         answered();
         apply();
-        if (s_Menu.s.checkUpdates && !s_Menu.updateTag[0] &&
-            updateGetAvailable(s_Menu.updateTag, sizeof(s_Menu.updateTag))) {
+        sdlUpdatePoll();
+        if (s_Menu.s.checkUpdates) {
+            char avail[UPDATE_TAG_MAX] = "";
+            updateGetAvailable(avail, sizeof(avail));
+            if (strcmp(s_Menu.updateTag, avail) != 0) {
+                SDL_strlcpy(s_Menu.updateTag, avail, sizeof(s_Menu.updateTag));
+                s_Menu.dirty = 1;
+            }
+        } else if (s_Menu.updateTag[0]) {
+            s_Menu.updateTag[0] = 0;
             s_Menu.dirty = 1;
         }
         switch (s_Menu.want) {

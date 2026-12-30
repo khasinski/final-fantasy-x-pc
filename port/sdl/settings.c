@@ -94,6 +94,12 @@ static void set(Settings *s, const char *name, const char *text)
         }
         return;
     }
+    if (!strcmp(name, "lastUpdateTag")) {
+        if (strlen(text) < sizeof(s->lastUpdateTag)) {
+            strcpy(s->lastUpdateTag, text);
+        }
+        return;
+    }
     if (end == text || *end) {
         return;
     }
@@ -178,6 +184,7 @@ int settingsSave(const Settings *s, const char *path)
     ok &= SDL_IOprintf(f, "key Soft reset = %d\n", s->softResetKey) > 0;
     ok &= SDL_IOprintf(f, "pad Soft reset = %d\n", s->softResetPad) > 0;
     ok &= SDL_IOprintf(f, "lastUpdateCheck = %lld\n", (long long)s->lastUpdateCheck) > 0;
+    ok &= SDL_IOprintf(f, "lastUpdateTag = %s\n", s->lastUpdateTag) > 0;
     ok &= SDL_CloseIO(f);
     if (!ok || !SDL_RenamePath(temporary, path)) {
         SDL_RemovePath(temporary);

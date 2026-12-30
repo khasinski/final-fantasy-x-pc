@@ -493,6 +493,7 @@ static void events(void)
 {
     SDL_Event e;
 
+    sdlUpdatePoll();
     while (!s_OpenMenu && SDL_PollEvent(&e)) {
         switch (e.type) {
         case SDL_EVENT_KEY_DOWN:
