@@ -74,6 +74,30 @@ int main(void)
     spuSample(out);
     CHECK(irqs == 5 && spuRead(0x7C2) == 12);
 
+    /* A loop address written before the start is used, also when the sample has no loop mark. Without it: the start. */
+    for (int set = 0; set < 2; set++) {
+        spuReset();
+        spuWrite(0x5AA, 0x3000);
+        for (int block = 0; block < 3; block++) {
+            spuWrite(0x5AC, block == 2 ? 0x0300 : 0);
+            for (int w = 0; w < 7; w++) {
+                spuWrite(0x5AC, 0);
+            }
+        }
+        spuWrite(0x404, 0x1000);
+        spuWrite(0x5C2, 0x3000);
+        if (set) {
+            spuWrite(0x5C4, 0);
+            spuWrite(0x5C6, 0x3010);
+        }
+        spuWrite(0x5A0, 1);
+        CHECK(spuRead(0x5C6) == (set ? 0x3010 : 0x3000));
+        for (int s = 0; s < 3 * 28 + 4; s++) {
+            spuSample(out);
+        }
+        CHECK((spuRead(0x5CA) & ~7) == (set ? 0x3010 : 0x3000));
+    }
+
     /* Verify HQ 32-bit float mixing + cubic interpolation mode produces non-silent bounded output */
     spuReset();
     spuSetQuality(SPU_QUALITY_HQ);

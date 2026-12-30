@@ -27,7 +27,8 @@ typedef struct Ramp {                  /* a value between 0 and 0x7FFF that move
 typedef struct Voice {
     u32 next;                          /* the block that is decoded next */
     u32 loop;
-    int loopFixed;                     /* the program set it after the start */
+    int loopFixed;                     /* the program set it: marks in the sample do not move it */
+    int loopSet;                       /* the program set it since the last start */
     int phase;
     Ramp envelope, volume[2];
     u32 at;                            /* 4096ths of a sample */
@@ -291,8 +292,13 @@ static void start(int core, int i)
 {
     Voice *v = &s_Cores[core].voices[i];
 
-    v->next = v->loop = pair(core, R_ADDRESSES + (u32)i * 12) & ~7u;
-    v->loopFixed = 0;
+    v->next = pair(core, R_ADDRESSES + (u32)i * 12) & ~7u;
+    /* The game's samples carry no loop marks. Its driver writes the loop address just before the start, so keep it. */
+    if (!v->loopSet) {
+        v->loop = v->next;
+    }
+    v->loopFixed = v->loopSet;
+    v->loopSet = 0;
     v->phase = ATTACK;
     v->envelope.value = v->envelope.wait = 0;
     v->at = 0;
@@ -689,7 +695,7 @@ void spuWrite(u32 offset, u16 value)
 
         if (word < 4) {
             v->loop = (word & 1 ? (v->loop & 0xF0000) | value : (v->loop & 0xFFFF) | (u32)value << 16) & (WORDS - 1) & ~7u;
-            v->loopFixed = 1;
+            v->loopFixed = v->loopSet = 1;
         }
     } else if (r == R_KON || r == R_KON + 2) {
         keys(core, (r - R_KON) * 8, value, 1);
