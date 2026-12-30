@@ -36,7 +36,7 @@ enum {
 enum {
     R_PMON = 0x180, R_VMIXL = 0x188, R_VMIXEL = 0x18C, R_VMIXR = 0x190, R_VMIXER = 0x194,
     R_MMIX = 0x198, R_ATTR = 0x19A, R_KON = 0x1A0, R_KOFF = 0x1A4, R_TSA = 0x1A8, R_DATA = 0x1AC,
-    R_ADDRESSES = 0x1C0, R_VOLUMES = 0x760
+    R_ADDRESSES = 0x1C0, R_ESA = 0x2E0, R_REVERB = 0x2E4, R_EEA = 0x33C, R_VOLUMES = 0x760
 };
 
 static u32 rd32(const u8 *p)
@@ -121,13 +121,65 @@ static void spuUpload(u32 spuByteAddr, const u8 *data, u32 bytes)
     }
 }
 
+static u32 s_RevMask[2];
+static int s_RevEnabled = 1;
+static u16 s_RevDepth[2] = { 0x2800, 0x3200 };
+
+static void spuSetVoiceReverb(int core, int v, int on)
+{
+    if (on) {
+        s_RevMask[core] |= (1u << v);
+    } else {
+        s_RevMask[core] &= ~(1u << v);
+    }
+    spuWriteCore(core, R_VMIXEL, (u16)(s_RevMask[core] & 0xFFFFu));
+    spuWriteCore(core, R_VMIXEL + 2, (u16)((s_RevMask[core] >> 16) & 0xFFu));
+    spuWriteCore(core, R_VMIXER, (u16)(s_RevMask[core] & 0xFFFFu));
+    spuWriteCore(core, R_VMIXER + 2, (u16)((s_RevMask[core] >> 16) & 0xFFu));
+}
+
+static void spuApplyReverbPreset(int core, int mode, u16 depth)
+{
+    /* Standard PS2 libsd HALL preset (offsets in halfwords / 8, coefs signed 16-bit) */
+    static const u16 hallAddrs[22] = {
+        0x01A5, 0x0139, 0x0600, 0x0500, 0x04C0, 0x03B8, 0x03C0, 0x02E0,
+        0x05F0, 0x04F0, 0x0460, 0x0360, 0x0300, 0x0200, 0x0220, 0x0140,
+        0x0440, 0x0340, 0x01B0, 0x0140, 0x0120, 0x00C0
+    };
+    static const s16 hallCoefs[10] = {
+        0x7E00, 0x5000, -0x4C00, 0x4800, -0x4400, -0x4000, 0x6000, 0x5000, 0x7FFF, 0x7FFF
+    };
+    u32 esa = core ? 0xF7000u : 0xEE000u;
+    u32 eea = core ? 0xFFFFFu : 0xF6FFFu;
+    u32 volBase = R_VOLUMES + (u32)core * 0x28u;
+    u16 effDepth = (s_RevEnabled && mode > 0) ? depth : 0;
+
+    s_RevDepth[core] = depth;
+    spuWriteCore(core, R_ESA, (u16)(esa >> 16));
+    spuWriteCore(core, R_ESA + 2, (u16)(esa & 0xFFFFu));
+    spuWriteCore(core, R_EEA, (u16)(eea >> 16));
+    for (int i = 0; i < 22; i++) {
+        u32 a = (u32)hallAddrs[i] * 8u;
+        spuWriteCore(core, R_REVERB + (u32)i * 4u, (u16)(a >> 16));
+        spuWriteCore(core, R_REVERB + (u32)i * 4u + 2u, (u16)(a & 0xFFFFu));
+    }
+    for (int i = 0; i < 10; i++) {
+        spuWrite(volBase + (u32)(10 + i) * 2u, (u16)hallCoefs[i]);
+    }
+    spuWrite(volBase + 4u, effDepth); /* EVOLL */
+    spuWrite(volBase + 6u, effDepth); /* EVOLR */
+    spuWriteCore(core, R_ATTR, (s_RevEnabled && mode > 0) ? 0xC080u : 0xC000u);
+}
+
 static void spuInitNative(void)
 {
     int core;
 
     spuReset();
+    s_RevMask[0] = s_RevMask[1] = 0;
+    s_RevEnabled = 1;
     for (core = 0; core < 2; core++) {
-        spuWriteCore(core, R_ATTR, 0xC000);       /* enable core, no IRQ */
+        spuWriteCore(core, R_ATTR, 0xC080);       /* enable core + reverb write */
         spuWriteCore(core, R_VMIXL, 0xFFFF);      /* dry L voices 0..15 */
         spuWriteCore(core, R_VMIXL + 2, 0x00FF);  /* dry L voices 16..23 */
         spuWriteCore(core, R_VMIXR, 0xFFFF);      /* dry R voices 0..15 */
@@ -136,13 +188,14 @@ static void spuInitNative(void)
         spuWriteCore(core, R_VMIXEL + 2, 0x0000);
         spuWriteCore(core, R_VMIXER, 0x0000);
         spuWriteCore(core, R_VMIXER + 2, 0x0000);
-        /* MMIX: dry voices L/R (bits 11,10) + core 0 -> core 1 input (bits 3,2) */
-        spuWriteCore(core, R_MMIX, core ? 0x0C0C : 0x0C00);
+        /* MMIX: dry L/R (11,10) + wet L/R (9,8) + core 0 -> core 1 dry input (3,2) */
+        spuWriteCore(core, R_MMIX, core ? 0x0F0C : 0x0F00);
         /* Master volume L/R = 0x3FFF (direct), Core0->Core1 input AVOL L/R = 0x3FFF */
         spuWrite(R_VOLUMES + (u32)core * 0x28 + 0, 0x3FFF);
         spuWrite(R_VOLUMES + (u32)core * 0x28 + 2, 0x3FFF);
         spuWrite(R_VOLUMES + (u32)core * 0x28 + 8, 0x3FFF);
         spuWrite(R_VOLUMES + (u32)core * 0x28 + 10, 0x3FFF);
+        spuApplyReverbPreset(core, 5, core ? 0x3200 : 0x2800);
     }
 }
 
@@ -448,6 +501,7 @@ typedef struct SeqTrack {
     int core;       /* 0 for BGM, 1 for SE */
     u32 flags;
     int legato;     /* 0x2A tie/slur active: subsequent notes update pitch without re-triggering KON */
+    int reverb;     /* 0x2E/0x2F track reverb send */
     int active;
     int seType;
     int seId;
@@ -687,6 +741,7 @@ static void trackNoteOn(SeqTrack *t, int masterVol, int muted)
         spuSetVoiceReg(t->core, v, 2, pitch);
         spuSetVoiceReg(t->core, v, 3, (u16)(adsr & 0xFFFFu));
         spuSetVoiceReg(t->core, v, 4, (u16)(adsr >> 16));
+        spuSetVoiceReverb(t->core, v, t->reverb);
         applyVoiceVol(t->core, v, t->lastVel, tone.vol, tone.pan, t->vol >> 12, t->exp >> 12, masterVol, t->pan >> 12, muted);
         spuKeyOn(t->core, 1u << v);
         if (tone.lsa != 0) {
@@ -820,7 +875,22 @@ static void execOpcode(BgmSeq *seq, SeqTrack *t, int masterVol, int muted)
         t->legato = 1;
         break;
     case 0x2B: /* Portamento switch */
-    case 0x2E: case 0x2F: /* Reverb off/on */
+    case 0x2E: /* Reverb off */
+        t->reverb = 0;
+        for (int i = 0; i < 24; i++) {
+            if (s_VoicePool[t->core][i].owner == t) {
+                spuSetVoiceReverb(t->core, i, 0);
+            }
+        }
+        break;
+    case 0x2F: /* Reverb on */
+        t->reverb = 1;
+        for (int i = 0; i < 24; i++) {
+            if (s_VoicePool[t->core][i].owner == t) {
+                spuSetVoiceReverb(t->core, i, 1);
+            }
+        }
+        break;
     case 0x41: case 0x49: case 0x51: /* LFO off */
     case 0x60: case 0x61: case 0x64: case 0x65: case 0x68: case 0x69:
     case 0x7F:
@@ -1662,9 +1732,33 @@ static void execPacketCommand(const u32 *w)
         spuKeyOff(0, 0x00FFFFFFu);
         spuKeyOff(1, 0x00FFFFFFu);
         break;
+    case 0x07: /* SqsSetReverbEnable(on) */
+        s_RevEnabled = w[1] != 0;
+        spuApplyReverbPreset(0, s_RevEnabled ? 5 : 0, s_RevDepth[0]);
+        spuApplyReverbPreset(1, s_RevEnabled ? 5 : 0, s_RevDepth[1]);
+        break;
     case 0x09: /* SqsSoundMuteSet */
         if (w[2]) s_GlobalMuteFlags |= (int)w[1];
         else s_GlobalMuteFlags &= ~(int)w[1];
+        break;
+    case 0x0A: /* SqsSetReverb(core, mode, depth, delay, feedback) */
+        if (w[1] < 2) {
+            spuApplyReverbPreset((int)w[1], (int)w[2], (u16)w[3]);
+        }
+        break;
+    case 0x0B: /* SqsSetReverbDepth(core, depth) */
+        if (w[1] < 2) {
+            u32 volBase = R_VOLUMES + w[1] * 0x28u;
+            u16 d = s_RevEnabled ? (u16)w[2] : 0;
+            s_RevDepth[w[1]] = (u16)w[2];
+            spuWrite(volBase + 4u, d);
+            spuWrite(volBase + 6u, d);
+        }
+        break;
+    case 0x0C: /* SqsSetReverbPlaySwitch(on) */
+        s_RevEnabled = w[1] != 0;
+        spuApplyReverbPreset(0, s_RevEnabled ? 5 : 0, s_RevDepth[0]);
+        spuApplyReverbPreset(1, s_RevEnabled ? 5 : 0, s_RevDepth[1]);
         break;
     case 0x0D: /* SqsWaveFree */
         {
