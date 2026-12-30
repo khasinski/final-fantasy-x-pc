@@ -164,12 +164,19 @@ static void *growArray(void *ptr, u32 *room, u32 need, size_t elemSize)
 /* ---- texture cache (CPU key lookup + GPU SDL_GPUTexture) ---- */
 
 enum { TEX_CACHE_SIZE = 4096, TEX_HASH_SIZE = 16384, TEX_HASH_MASK = TEX_HASH_SIZE - 1 };
+enum {
+    RT_IDLE_FRAMES = 180,
+    DEPTH_IDLE_FRAMES = 60,
+    SCRATCH_IDLE_FRAMES = 120,
+    TEX_VRAM_BUDGET = 128u * 1024u * 1024u
+};
 
 typedef struct HwTexEntry {
     u64 key;
     u32 width, height;
     u32 lastUsed;
     SDL_GPUTexture *gpuTex;
+    u64 vramBytes;
     u32 gpuW, gpuH;
     u8 gpuMipLevels;
     u8 valid;
@@ -390,6 +397,7 @@ typedef struct HwRT {
     u32 lw, lh;             /* logical PS2 size */
     int scale;
     SDL_GPUTexture *tex;
+    u64 vramBytes;
     u32 lastUsedFrame;
     u8 valid, drawn, cleared, cpuDirty, fpsm, hasAlpha;
 } HwRT;
@@ -399,6 +407,7 @@ typedef struct HwDepth {
     u32 lw, lh;
     int scale;
     SDL_GPUTexture *tex;
+    u64 vramBytes;
     u32 lastUsedFrame;
     u8 valid, cleared;
 } HwDepth;
@@ -409,6 +418,149 @@ static GsPages s_DrawnPages;
 static GsPages s_CpuDirtyPages;
 static u64 s_RtDrawnPageMask[GS_PAGES / 64]; /* bit (fbp/32) set immediately in hwDrawVertices for same-frame RTT */
 static s16 s_PageOwner[GS_PAGES]; /* index into s_RTs[] that last drew into each GS page, or -1 */
+
+/* VRAM accounting (bytes of live GPU textures & buffers) */
+static u64 s_VramRtBytes, s_VramDepthBytes, s_VramTexBytes, s_VramBufBytes;
+static u64 s_VramPeakBytes, s_VramPeakRt, s_VramPeakDepth, s_VramPeakTex, s_VramPeakBuf;
+static u64 s_FeedbackBytes, s_DisplayBytes, s_BgBytes, s_ReadBytes, s_VertBufBytes, s_StaticVbBytes;
+static u32 s_FeedbackLastFrame, s_LastDisplayFbp = ~0u;
+static volatile int s_NeedReclaim;
+static SDL_GPUTexture *s_BgTex, *s_ReadTex;
+static u32 s_BgW, s_BgH, s_ReadW, s_ReadH;
+static SDL_GPUTransferBuffer *s_BgTb, *s_ReadTb;
+static u32 s_BgTbSize, s_ReadRoom;
+
+static u64 texMipBytes(u32 w, u32 h, u32 levels)
+{
+    u64 total = 0;
+    for (u32 l = 0; l < levels; l++) {
+        total += (u64)w * (u64)h * 4ull;
+        w = w > 1 ? w >> 1 : 1;
+        h = h > 1 ? h >> 1 : 1;
+    }
+    return total;
+}
+
+static void vramTrackPeak(void)
+{
+    u64 total = s_VramRtBytes + s_VramDepthBytes + s_VramTexBytes + s_VramBufBytes;
+    if (total > s_VramPeakBytes) {
+        s_VramPeakBytes = total;
+        s_VramPeakRt = s_VramRtBytes;
+        s_VramPeakDepth = s_VramDepthBytes;
+        s_VramPeakTex = s_VramTexBytes;
+        s_VramPeakBuf = s_VramBufBytes;
+    }
+}
+
+static void hwReadRtPages(SDL_GPUDevice *dev, int idx, const GsPages *rtPages, int markCpuDirty);
+static void hwReclaimIdle(SDL_GPUDevice *dev, u32 rtAge, u32 depthAge, u64 texBudget, int allowReadback);
+
+static void releaseRT(SDL_GPUDevice *dev, int idx, int readback)
+{
+    HwRT *rt = &s_RTs[idx];
+    if (!rt->valid) {
+        return;
+    }
+    if (readback && rt->drawn && rt->tex) {
+        GsPages owned = { 0 };
+        int hit = 0;
+        for (u32 p = 0; p < GS_PAGES; p++) {
+            if (s_PageOwner[p] == idx && ((s_DrawnPages.bits[p / 64] >> (p % 64)) & 1ull)) {
+                owned.bits[p / 64] |= 1ull << (p % 64);
+                hit = 1;
+            }
+        }
+        if (hit) {
+            hwReadRtPages(dev, idx, &owned, 1);
+        }
+    }
+    for (u32 p = 0; p < GS_PAGES; p++) {
+        if (s_PageOwner[p] == idx) {
+            s_PageOwner[p] = -1;
+        }
+    }
+    if (rt->tex) {
+        SDL_ReleaseGPUTexture(dev, rt->tex);
+        s_VramRtBytes -= rt->vramBytes;
+    }
+    memset(rt, 0, sizeof(*rt));
+}
+
+static void releaseDepth(SDL_GPUDevice *dev, int idx)
+{
+    HwDepth *d = &s_Depths[idx];
+    if (!d->valid) {
+        return;
+    }
+    if (d->tex) {
+        SDL_ReleaseGPUTexture(dev, d->tex);
+        s_VramDepthBytes -= d->vramBytes;
+    }
+    memset(d, 0, sizeof(*d));
+}
+
+static void evictTexToBudget(SDL_GPUDevice *dev, u64 budget, u32 minAge)
+{
+    int evictedAny = 0;
+    while (s_VramTexBytes > budget) {
+        int oldest = -1;
+        u32 oldestUse = ~0u;
+        for (u32 i = 0; i < TEX_CACHE_SIZE; i++) {
+            if (s_TexCache[i].gpuTex && (s_TexUseCounter - s_TexCache[i].lastUsed) >= minAge &&
+                s_TexCache[i].lastUsed < oldestUse) {
+                oldestUse = s_TexCache[i].lastUsed;
+                oldest = (int)i;
+            }
+        }
+        if (oldest < 0) {
+            break;
+        }
+        SDL_ReleaseGPUTexture(dev, s_TexCache[oldest].gpuTex);
+        s_VramTexBytes -= s_TexCache[oldest].vramBytes;
+        s_TexCache[oldest].gpuTex = NULL;
+        s_TexCache[oldest].vramBytes = 0;
+        s_TexCache[oldest].gpuW = 0;
+        s_TexCache[oldest].gpuH = 0;
+        s_TexCache[oldest].gpuMipLevels = 0;
+        s_TexCache[oldest].valid = 0;
+        evictedAny = 1;
+    }
+    if (evictedAny) {
+        resetTexHash();
+    }
+}
+
+static SDL_GPUTexture *createGpuTexChecked(SDL_GPUDevice *dev, SDL_GPUTextureCreateInfo *info, int allowScaleDown, u32 logicalW, u32 logicalH)
+{
+    SDL_GPUTexture *tex = SDL_CreateGPUTexture(dev, info);
+    if (tex) {
+        return tex;
+    }
+    /* Retry 1: reclaim all idle GPU resources and trim texture cache */
+    hwReclaimIdle(dev, 1, 1, 16u * 1024u * 1024u, 0);
+    tex = SDL_CreateGPUTexture(dev, info);
+    if (tex) {
+        return tex;
+    }
+    /* Retry 2: step down internal resolution scale rather than aborting */
+    while (allowScaleDown && gsScale > 1) {
+        gsScale--;
+        if (ffxOptions.scale > gsScale) {
+            ffxOptions.scale = gsScale;
+        }
+        ffxLog("hw: GPU out of memory, reducing internal scale to %dx", gsScale);
+        hwReclaimIdle(dev, 0, 0, 8u * 1024u * 1024u, 0);
+        info->width = logicalW * (u32)gsScale;
+        info->height = logicalH * (u32)gsScale;
+        tex = SDL_CreateGPUTexture(dev, info);
+        if (tex) {
+            return tex;
+        }
+    }
+    ffxLog("hw: GPU texture allocation failed (%ux%u): %s", info->width, info->height, SDL_GetError());
+    return NULL;
+}
 
 static HwRT *findRT(u32 fbp, u32 fbw)
 {
@@ -436,28 +588,67 @@ static int rtHasCpuDirtyPages(u32 fbp)
     return (int)((s_CpuDirtyPages.bits[base / 64] >> (base % 64)) & 1ull);
 }
 
-static HwRT *getOrCreateRT(u32 fbp, u32 fbw)
+static HwRT *getOrCreateRT(SDL_GPUCommandBuffer *commands, u32 fbp, u32 fbw, u32 needH)
 {
+    SDL_GPUDevice *dev = sdlDevice();
     if (!fbw) {
         fbw = 8;
     }
     u32 lw = fbw * 64;
-    u32 lh = lw <= 768 ? 576 : 512;
+    u32 maxLh = lw <= 768 ? 576 : 512;
+    u32 lh = (needH + 31u) & ~31u;
+    if (lh < 64u) lh = 64u;
+    if (lh > maxLh) lh = maxLh;
     int freeSlot = -1;
 
     for (int i = 0; i < MAX_RTS; i++) {
         if (s_RTs[i].valid && s_RTs[i].fbp == fbp) {
             if (s_RTs[i].fbw == fbw && s_RTs[i].scale == gsScale && s_RTs[i].tex) {
-                if (!s_RTs[i].drawn && rtHasCpuDirtyPages(fbp)) {
-                    s_RTs[i].cpuDirty = 1;
+                if (s_RTs[i].lh >= lh) {
+                    if (!s_RTs[i].drawn && rtHasCpuDirtyPages(fbp)) {
+                        s_RTs[i].cpuDirty = 1;
+                    }
+                    s_RTs[i].lastUsedFrame = ffxFrameCount;
+                    return &s_RTs[i];
+                }
+                /* Grow RT height on demand while preserving already-drawn top region */
+                SDL_GPUTextureCreateInfo gi = {
+                    .type = SDL_GPU_TEXTURETYPE_2D,
+                    .format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+                    .usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER,
+                    .width = lw * (u32)gsScale,
+                    .height = lh * (u32)gsScale,
+                    .layer_count_or_depth = 1,
+                    .num_levels = 1,
+                };
+                SDL_GPUTexture *grown = createGpuTexChecked(dev, &gi, 1, lw, lh);
+                if (grown) {
+                    if (commands && s_RTs[i].drawn && s_RTs[i].scale == gsScale) {
+                        u32 copyW = lw * (u32)gsScale, copyH = s_RTs[i].lh * (u32)gsScale;
+                        SDL_GPUBlitInfo blit = {
+                            .source = { .texture = s_RTs[i].tex, .w = copyW, .h = copyH },
+                            .destination = { .texture = grown, .w = copyW, .h = copyH },
+                            .load_op = SDL_GPU_LOADOP_CLEAR,
+                            .clear_color = { 0, 0, 0, 0 },
+                            .filter = SDL_GPU_FILTER_NEAREST,
+                        };
+                        SDL_BlitGPUTexture(commands, &blit);
+                    }
+                    SDL_ReleaseGPUTexture(dev, s_RTs[i].tex);
+                    s_VramRtBytes -= s_RTs[i].vramBytes;
+                    s_RTs[i].tex = grown;
+                    s_RTs[i].lh = lh;
+                    s_RTs[i].scale = gsScale;
+                    s_RTs[i].vramBytes = (u64)gi.width * (u64)gi.height * 4ull;
+                    s_VramRtBytes += s_RTs[i].vramBytes;
+                    vramTrackPeak();
+                    s_RTs[i].lastUsedFrame = ffxFrameCount;
+                    return &s_RTs[i];
                 }
                 s_RTs[i].lastUsedFrame = ffxFrameCount;
                 return &s_RTs[i];
             }
-            if (s_RTs[i].tex) {
-                SDL_ReleaseGPUTexture(sdlDevice(), s_RTs[i].tex);
-                s_RTs[i].tex = NULL;
-            }
+            releaseRT(dev, i, 0);
             freeSlot = i;
             break;
         }
@@ -472,10 +663,7 @@ static HwRT *getOrCreateRT(u32 fbp, u32 fbw)
                 freeSlot = i;
             }
         }
-        if (s_RTs[freeSlot].tex) {
-            SDL_ReleaseGPUTexture(sdlDevice(), s_RTs[freeSlot].tex);
-            s_RTs[freeSlot].tex = NULL;
-        }
+        releaseRT(dev, freeSlot, 0);
     }
     SDL_GPUTextureCreateInfo info = {
         .type = SDL_GPU_TEXTURETYPE_2D,
@@ -486,22 +674,21 @@ static HwRT *getOrCreateRT(u32 fbp, u32 fbw)
         .layer_count_or_depth = 1,
         .num_levels = 1,
     };
-    HwRT *rt = &s_RTs[freeSlot];
-    for (u32 p = 0; p < GS_PAGES; p++) {
-        if (s_PageOwner[p] == freeSlot) {
-            s_PageOwner[p] = -1;
-        }
+    SDL_GPUTexture *tex = createGpuTexChecked(dev, &info, 1, lw, lh);
+    if (!tex) {
+        return NULL;
     }
+    HwRT *rt = &s_RTs[freeSlot];
     memset(rt, 0, sizeof(*rt));
     rt->fbp = fbp;
     rt->fbw = fbw;
     rt->lw = lw;
     rt->lh = lh;
     rt->scale = gsScale;
-    rt->tex = SDL_CreateGPUTexture(sdlDevice(), &info);
-    if (!rt->tex) {
-        ffxFatal("hw: RT create failed: %s", SDL_GetError());
-    }
+    rt->tex = tex;
+    rt->vramBytes = (u64)info.width * (u64)info.height * 4ull;
+    s_VramRtBytes += rt->vramBytes;
+    vramTrackPeak();
     rt->valid = 1;
     rt->lastUsedFrame = ffxFrameCount;
     rt->cpuDirty = (u8)rtHasCpuDirtyPages(fbp);
@@ -510,6 +697,7 @@ static HwRT *getOrCreateRT(u32 fbp, u32 fbw)
 
 static HwDepth *getOrCreateDepth(u32 zbp, u32 lw, u32 lh)
 {
+    SDL_GPUDevice *dev = sdlDevice();
     int freeSlot = -1;
 
     for (int i = 0; i < MAX_DEPTHS; i++) {
@@ -529,10 +717,7 @@ static HwDepth *getOrCreateDepth(u32 zbp, u32 lw, u32 lh)
                 freeSlot = i;
             }
         }
-        if (s_Depths[freeSlot].tex) {
-            SDL_ReleaseGPUTexture(sdlDevice(), s_Depths[freeSlot].tex);
-            s_Depths[freeSlot].tex = NULL;
-        }
+        releaseDepth(dev, freeSlot);
     }
     SDL_GPUTextureCreateInfo info = {
         .type = SDL_GPU_TEXTURETYPE_2D,
@@ -543,16 +728,20 @@ static HwDepth *getOrCreateDepth(u32 zbp, u32 lw, u32 lh)
         .layer_count_or_depth = 1,
         .num_levels = 1,
     };
+    SDL_GPUTexture *tex = createGpuTexChecked(dev, &info, 1, lw, lh);
+    if (!tex) {
+        return NULL;
+    }
     HwDepth *d = &s_Depths[freeSlot];
     memset(d, 0, sizeof(*d));
     d->zbp = zbp;
     d->lw = lw;
     d->lh = lh;
     d->scale = gsScale;
-    d->tex = SDL_CreateGPUTexture(sdlDevice(), &info);
-    if (!d->tex) {
-        ffxFatal("hw: depth create failed: %s", SDL_GetError());
-    }
+    d->tex = tex;
+    d->vramBytes = (u64)info.width * (u64)info.height * 4ull;
+    s_VramDepthBytes += d->vramBytes;
+    vramTrackPeak();
     d->valid = 1;
     d->lastUsedFrame = ffxFrameCount;
     return d;
@@ -1121,10 +1310,19 @@ static void hwRecord(SDL_GPUCommandBuffer *commands)
     u32 vBytes = s_VertCount * sizeof(HwVertex);
     if (vBytes > 0) {
         if (vBytes > s_VertBufferSize || !s_VertBuffer) {
-            if (s_VertBuffer) SDL_ReleaseGPUBuffer(dev, s_VertBuffer);
+            if (s_VertBuffer) {
+                SDL_ReleaseGPUBuffer(dev, s_VertBuffer);
+                s_VramBufBytes -= s_VertBufBytes;
+                s_VertBufBytes = 0;
+            }
             s_VertBufferSize = vBytes * 2 > 262144 ? vBytes * 2 : 262144;
             SDL_GPUBufferCreateInfo bi = { .usage = SDL_GPU_BUFFERUSAGE_VERTEX, .size = s_VertBufferSize };
             s_VertBuffer = SDL_CreateGPUBuffer(dev, &bi);
+            if (s_VertBuffer) {
+                s_VertBufBytes = s_VertBufferSize;
+                s_VramBufBytes += s_VertBufBytes;
+                vramTrackPeak();
+            }
         }
         if (vBytes > s_VertTransferSize || !s_VertTransfer) {
             if (s_VertTransfer) SDL_ReleaseGPUTransferBuffer(dev, s_VertTransfer);
@@ -1140,8 +1338,14 @@ static void hwRecord(SDL_GPUCommandBuffer *commands)
     u32 staticBytes = s_StaticStagingCount * sizeof(HwMapVertex);
     if (s_PendingStaticCount && staticBytes > 0) {
         if (!s_StaticVb) {
-            SDL_GPUBufferCreateInfo bi = { .usage = SDL_GPU_BUFFERUSAGE_VERTEX, .size = STATIC_VB_CAP * sizeof(HwMapVertex) };
+            u32 sbSize = STATIC_VB_CAP * sizeof(HwMapVertex);
+            SDL_GPUBufferCreateInfo bi = { .usage = SDL_GPU_BUFFERUSAGE_VERTEX, .size = sbSize };
             s_StaticVb = SDL_CreateGPUBuffer(dev, &bi);
+            if (s_StaticVb) {
+                s_StaticVbBytes = sbSize;
+                s_VramBufBytes += s_StaticVbBytes;
+                vramTrackPeak();
+            }
         }
         if (staticBytes > s_StaticTransferSize || !s_StaticTransfer) {
             if (s_StaticTransfer) SDL_ReleaseGPUTransferBuffer(dev, s_StaticTransfer);
@@ -1187,7 +1391,12 @@ static void hwRecord(SDL_GPUCommandBuffer *commands)
                 levels++;
             }
             if (!e->gpuTex || e->gpuW != pt->width || e->gpuH != pt->height || e->gpuMipLevels != (u8)levels) {
-                if (e->gpuTex) SDL_ReleaseGPUTexture(dev, e->gpuTex);
+                if (e->gpuTex) {
+                    SDL_ReleaseGPUTexture(dev, e->gpuTex);
+                    s_VramTexBytes -= e->vramBytes;
+                    e->gpuTex = NULL;
+                    e->vramBytes = 0;
+                }
                 SDL_GPUTextureCreateInfo ti = {
                     .type = SDL_GPU_TEXTURETYPE_2D,
                     .format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
@@ -1198,10 +1407,20 @@ static void hwRecord(SDL_GPUCommandBuffer *commands)
                     .layer_count_or_depth = 1,
                     .num_levels = levels,
                 };
-                e->gpuTex = SDL_CreateGPUTexture(dev, &ti);
-                e->gpuW = pt->width;
-                e->gpuH = pt->height;
-                e->gpuMipLevels = (u8)levels;
+                e->gpuTex = createGpuTexChecked(dev, &ti, 0, pt->width, pt->height);
+                if (e->gpuTex) {
+                    e->gpuW = pt->width;
+                    e->gpuH = pt->height;
+                    e->gpuMipLevels = (u8)levels;
+                    e->vramBytes = texMipBytes(pt->width, pt->height, levels);
+                    s_VramTexBytes += e->vramBytes;
+                    vramTrackPeak();
+                } else {
+                    e->gpuW = e->gpuH = 0;
+                    e->gpuMipLevels = 0;
+                    e->valid = 0;
+                    continue;
+                }
             }
             SDL_GPUTextureTransferInfo from = { .transfer_buffer = s_TexTransfer, .offset = pt->byteOffset };
             SDL_GPUTextureRegion to = { .texture = e->gpuTex, .w = pt->width, .h = pt->height, .d = 1 };
@@ -1240,18 +1459,29 @@ static void hwRecord(SDL_GPUCommandBuffer *commands)
                 SDL_EndGPURenderPass(pass);
                 pass = NULL;
             }
-            curRt = getOrCreateRT(dc->fbp, dc->fbw);
-            HwDepth *depth = getOrCreateDepth(dc->zbp, curRt->lw, curRt->lh);
+            /* Compute the actual used height for this render pass so RTs do not waste VRAM */
+            u32 needH = 64u;
+            for (u32 j = i; j < s_DrawCount; j++) {
+                const HwDrawCall *dj = &s_Draws[j];
+                if (dj->fbp != dc->fbp || dj->fbw != dc->fbw || dj->zbp != dc->zbp) {
+                    break;
+                }
+                if (dj->scY1 > (int)needH) {
+                    needH = (u32)dj->scY1;
+                }
+            }
+            curRt = getOrCreateRT(commands, dc->fbp, dc->fbw, needH);
+            HwDepth *depth = curRt ? getOrCreateDepth(dc->zbp, curRt->lw, curRt->lh) : NULL;
+            if (!curRt || !depth) {
+                curFbp = ~0u;
+                continue;
+            }
 
             /* If CPU/IPU DMA wrote into this RT's VRAM (e.g. FMV backdrop behind 3D geometry),
              * upload those GS VRAM pixels into curRt->tex before starting the 3D render pass. */
             if (curRt->cpuDirty) {
                 Uint64 tCd0 = SDL_GetPerformanceCounter();
                 s_HwStats.cpuDirtys++;
-                static SDL_GPUTexture *s_BgTex;
-                static u32 s_BgW, s_BgH;
-                static SDL_GPUTransferBuffer *s_BgTb;
-                static u32 s_BgTbSize;
                 u32 lw = curRt->lw, lh = curRt->lh;
                 u32 bytes = lw * lh * 4u;
                 GsPages rtPages = { 0 };
@@ -1264,16 +1494,25 @@ static void hwRecord(SDL_GPUCommandBuffer *commands)
                 }
                 textureRestore(&rtPages);
                 if (!s_BgTex || s_BgW != lw || s_BgH != lh) {
-                    if (s_BgTex) SDL_ReleaseGPUTexture(dev, s_BgTex);
+                    if (s_BgTex) {
+                        SDL_ReleaseGPUTexture(dev, s_BgTex);
+                        s_VramBufBytes -= s_BgBytes;
+                        s_BgBytes = 0;
+                    }
                     SDL_GPUTextureCreateInfo bi = {
                         .type = SDL_GPU_TEXTURETYPE_2D,
                         .format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
                         .usage = SDL_GPU_TEXTUREUSAGE_SAMPLER,
                         .width = lw, .height = lh, .layer_count_or_depth = 1, .num_levels = 1,
                     };
-                    s_BgTex = SDL_CreateGPUTexture(dev, &bi);
-                    s_BgW = lw;
-                    s_BgH = lh;
+                    s_BgTex = createGpuTexChecked(dev, &bi, 0, lw, lh);
+                    s_BgW = s_BgTex ? lw : 0;
+                    s_BgH = s_BgTex ? lh : 0;
+                    if (s_BgTex) {
+                        s_BgBytes = (u64)lw * (u64)lh * 4ull;
+                        s_VramBufBytes += s_BgBytes;
+                        vramTrackPeak();
+                    }
                 }
                 if (bytes > s_BgTbSize) {
                     if (s_BgTb) SDL_ReleaseGPUTransferBuffer(dev, s_BgTb);
@@ -1325,25 +1564,37 @@ static void hwRecord(SDL_GPUCommandBuffer *commands)
             if (needFeedbackCopy) {
                 u32 fw = curRt->lw * (u32)gsScale, fh = curRt->lh * (u32)gsScale;
                 if (!s_FeedbackScratch || s_FeedbackW != fw || s_FeedbackH != fh) {
-                    if (s_FeedbackScratch) SDL_ReleaseGPUTexture(dev, s_FeedbackScratch);
+                    if (s_FeedbackScratch) {
+                        SDL_ReleaseGPUTexture(dev, s_FeedbackScratch);
+                        s_VramBufBytes -= s_FeedbackBytes;
+                        s_FeedbackBytes = 0;
+                    }
                     SDL_GPUTextureCreateInfo fi = {
                         .type = SDL_GPU_TEXTURETYPE_2D,
                         .format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
                         .usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER,
                         .width = fw, .height = fh, .layer_count_or_depth = 1, .num_levels = 1,
                     };
-                    s_FeedbackScratch = SDL_CreateGPUTexture(dev, &fi);
-                    s_FeedbackW = fw;
-                    s_FeedbackH = fh;
+                    s_FeedbackScratch = createGpuTexChecked(dev, &fi, 0, curRt->lw, curRt->lh);
+                    s_FeedbackW = s_FeedbackScratch ? fw : 0;
+                    s_FeedbackH = s_FeedbackScratch ? fh : 0;
+                    if (s_FeedbackScratch) {
+                        s_FeedbackBytes = (u64)fw * (u64)fh * 4ull;
+                        s_VramBufBytes += s_FeedbackBytes;
+                        vramTrackPeak();
+                    }
                 }
-                SDL_GPUBlitInfo blit = {
-                    .source = { .texture = curRt->tex, .w = fw, .h = fh },
-                    .destination = { .texture = s_FeedbackScratch, .w = fw, .h = fh },
-                    .load_op = SDL_GPU_LOADOP_DONT_CARE,
-                    .filter = SDL_GPU_FILTER_NEAREST,
-                };
-                SDL_BlitGPUTexture(commands, &blit);
-                s_HwStats.feedbacks++;
+                if (s_FeedbackScratch) {
+                    SDL_GPUBlitInfo blit = {
+                        .source = { .texture = curRt->tex, .w = fw, .h = fh },
+                        .destination = { .texture = s_FeedbackScratch, .w = fw, .h = fh },
+                        .load_op = SDL_GPU_LOADOP_DONT_CARE,
+                        .filter = SDL_GPU_FILTER_NEAREST,
+                    };
+                    SDL_BlitGPUTexture(commands, &blit);
+                    s_FeedbackLastFrame = ffxFrameCount;
+                    s_HwStats.feedbacks++;
+                }
             }
 
             SDL_GPUColorTargetInfo colorTarget = {
@@ -1566,15 +1817,25 @@ static void hwRecord(SDL_GPUCommandBuffer *commands)
 static void hwSubmitOnMain(void *unused)
 {
     (void)unused;
-    if (!s_DrawCount) {
-        return;
+    SDL_GPUDevice *dev = sdlDevice();
+    if (s_DrawCount) {
+        SDL_GPUCommandBuffer *commands = SDL_AcquireGPUCommandBuffer(dev);
+        if (!commands) {
+            ffxFatal("hw: acquire cmd failed: %s", SDL_GetError());
+        }
+        hwRecord(commands);
+        hwSendCommands(commands, 0);
     }
-    SDL_GPUCommandBuffer *commands = SDL_AcquireGPUCommandBuffer(sdlDevice());
-    if (!commands) {
-        ffxFatal("hw: acquire cmd failed: %s", SDL_GetError());
+    hwReclaimIdle(dev, RT_IDLE_FRAMES, DEPTH_IDLE_FRAMES, TEX_VRAM_BUDGET, 1);
+}
+
+static void hwReclaimOnMain(void *unused)
+{
+    (void)unused;
+    s_NeedReclaim = 0;
+    if (s_HwOpen && sdlDevice()) {
+        hwReclaimIdle(sdlDevice(), RT_IDLE_FRAMES, DEPTH_IDLE_FRAMES, TEX_VRAM_BUDGET, 1);
     }
-    hwRecord(commands);
-    hwSendCommands(commands, 0);
 }
 
 /* ---- FfxRenderer callbacks ---- */
@@ -2329,12 +2590,172 @@ static void hwImagePages(u32 first, u32 count)
     }
 }
 
+static void hwReadRtPages(SDL_GPUDevice *dev, int idx, const GsPages *rtPages, int markCpuDirty)
+{
+    HwRT *rt = &s_RTs[idx];
+    u32 w = rt->lw, h = rt->lh, size = w * h * 4u;
+    if (!rt->tex || !w || !h) {
+        return;
+    }
+    if (size > s_ReadRoom) {
+        if (s_ReadTb) SDL_ReleaseGPUTransferBuffer(dev, s_ReadTb);
+        SDL_GPUTransferBufferCreateInfo ti = { .usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, .size = size };
+        s_ReadTb = SDL_CreateGPUTransferBuffer(dev, &ti);
+        s_ReadRoom = s_ReadTb ? size : 0;
+    }
+    if (!s_ReadTb) {
+        return;
+    }
+    SDL_GPUTexture *srcTex = rt->tex;
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(dev);
+    if (!cmd) {
+        return;
+    }
+    if (rt->scale > 1) {
+        if (!s_ReadTex || s_ReadW != w || s_ReadH != h) {
+            if (s_ReadTex) {
+                SDL_ReleaseGPUTexture(dev, s_ReadTex);
+                s_VramBufBytes -= s_ReadBytes;
+                s_ReadBytes = 0;
+            }
+            SDL_GPUTextureCreateInfo ci = {
+                .type = SDL_GPU_TEXTURETYPE_2D,
+                .format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+                .usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER,
+                .width = w, .height = h,
+                .layer_count_or_depth = 1, .num_levels = 1,
+            };
+            s_ReadTex = SDL_CreateGPUTexture(dev, &ci);
+            s_ReadW = s_ReadTex ? w : 0;
+            s_ReadH = s_ReadTex ? h : 0;
+            if (s_ReadTex) {
+                s_ReadBytes = (u64)w * (u64)h * 4ull;
+                s_VramBufBytes += s_ReadBytes;
+                vramTrackPeak();
+            }
+        }
+        if (s_ReadTex) {
+            SDL_GPUBlitInfo blit = {
+                .source = { .texture = rt->tex, .w = w * (u32)rt->scale, .h = h * (u32)rt->scale },
+                .destination = { .texture = s_ReadTex, .w = w, .h = h },
+                .load_op = SDL_GPU_LOADOP_DONT_CARE,
+                .filter = SDL_GPU_FILTER_LINEAR,
+            };
+            SDL_BlitGPUTexture(cmd, &blit);
+            srcTex = s_ReadTex;
+        }
+    }
+    SDL_GPUTextureRegion from = { .texture = srcTex, .w = w, .h = h, .d = 1 };
+    SDL_GPUTextureTransferInfo to = { .transfer_buffer = s_ReadTb, .offset = 0 };
+    SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cmd);
+    SDL_DownloadFromGPUTexture(cp, &from, &to);
+    SDL_EndGPUCopyPass(cp);
+    hwSendCommands(cmd, 1);
+
+    /* Preserve bits 24..31 (PSMT8H/PSMT4HL/PSMT4HH textures) when reading back
+     * PSMCT24 targets or PSMCT32 targets whose alpha channel was masked off. */
+    u32 psm = rt->fpsm;
+    if (psm == PSMCT32 && !rt->hasAlpha) {
+        psm = PSMCT24;
+    }
+    u32 pageH = (psm & 7) == 2 ? 64u : 32u;
+    const u32 *px = (const u32 *)SDL_MapGPUTransferBuffer(dev, s_ReadTb, false);
+    if (px) {
+        for (u32 y = 0; y < h; y++) {
+            const u32 *row = px + (size_t)y * w;
+            u32 rowBase = rt->fbp / 32u + (y / pageH) * rt->fbw;
+            for (u32 x = 0; x < w && x < rt->fbw * 64u; x++) {
+                u32 page = (rowBase + x / 64u) % GS_PAGES;
+                if (!(rtPages->bits[page / 64] >> (page % 64) & 1ull)) {
+                    x |= 63u;
+                    continue;
+                }
+                u32 val = row[x];
+                if ((psm & 7) == 2) {
+                    u32 r = (val >> 3) & 31u;
+                    u32 g = (val >> 11) & 31u;
+                    u32 b = (val >> 19) & 31u;
+                    u32 a = (val & 0x80000000u) ? 0x8000u : 0u;
+                    val = r | (g << 5) | (b << 10) | a;
+                }
+                gsWritePixel(psm, rt->fbp, rt->fbw, x, y, val);
+            }
+        }
+        SDL_UnmapGPUTransferBuffer(dev, s_ReadTb);
+    }
+    for (int word = 0; word < GS_PAGES / 64; word++) {
+        s_DrawnPages.bits[word] &= ~rtPages->bits[word];
+        if (markCpuDirty) {
+            s_CpuDirtyPages.bits[word] |= rtPages->bits[word];
+        }
+    }
+}
+
+static void hwReclaimIdle(SDL_GPUDevice *dev, u32 rtAge, u32 depthAge, u64 texBudget, int allowReadback)
+{
+    if (!dev) {
+        return;
+    }
+    for (int i = 0; i < MAX_DEPTHS; i++) {
+        if (s_Depths[i].valid && (depthAge == 0 || ffxFrameCount - s_Depths[i].lastUsedFrame > depthAge)) {
+            releaseDepth(dev, i);
+        }
+    }
+    for (int i = 0; i < MAX_RTS; i++) {
+        if (!s_RTs[i].valid) {
+            continue;
+        }
+        if (rtAge > 0 && s_RTs[i].fbp == s_LastDisplayFbp) {
+            continue;
+        }
+        if (rtAge == 0 || ffxFrameCount - s_RTs[i].lastUsedFrame > rtAge) {
+            if (!allowReadback && s_RTs[i].drawn) {
+                /* Defer readback-required RT eviction until outside an active command buffer */
+                int hasOwned = 0;
+                for (u32 p = 0; p < GS_PAGES; p++) {
+                    if (s_PageOwner[p] == i && ((s_DrawnPages.bits[p / 64] >> (p % 64)) & 1ull)) {
+                        hasOwned = 1;
+                        break;
+                    }
+                }
+                if (hasOwned) {
+                    s_NeedReclaim = 1;
+                    continue;
+                }
+            }
+            releaseRT(dev, i, allowReadback);
+        }
+    }
+    if (s_FeedbackScratch && (rtAge == 0 || ffxFrameCount - s_FeedbackLastFrame > SCRATCH_IDLE_FRAMES)) {
+        SDL_ReleaseGPUTexture(dev, s_FeedbackScratch);
+        s_FeedbackScratch = NULL;
+        s_FeedbackW = s_FeedbackH = 0;
+        s_VramBufBytes -= s_FeedbackBytes;
+        s_FeedbackBytes = 0;
+    }
+    if (rtAge == 0) {
+        if (s_BgTex) {
+            SDL_ReleaseGPUTexture(dev, s_BgTex);
+            s_BgTex = NULL;
+            s_BgW = s_BgH = 0;
+            s_VramBufBytes -= s_BgBytes;
+            s_BgBytes = 0;
+        }
+        if (s_ReadTex) {
+            SDL_ReleaseGPUTexture(dev, s_ReadTex);
+            s_ReadTex = NULL;
+            s_ReadW = s_ReadH = 0;
+            s_VramBufBytes -= s_ReadBytes;
+            s_ReadBytes = 0;
+        }
+    }
+    if (s_VramTexBytes > texBudget) {
+        evictTexToBudget(dev, texBudget * 3 / 4, rtAge == 0 ? 0u : 2u);
+    }
+}
+
 static void hwReadOnMain(void *arg)
 {
-    static SDL_GPUTexture *s_ReadTex;
-    static u32 s_ReadW, s_ReadH;
-    static SDL_GPUTransferBuffer *s_ReadTb;
-    static u32 s_ReadRoom;
     const u64 *pages = (const u64 *)arg;
     SDL_GPUDevice *dev = sdlDevice();
 
@@ -2366,84 +2787,7 @@ static void hwReadOnMain(void *arg)
         if (!hit) {
             continue;
         }
-        u32 w = rt->lw, h = rt->lh, size = w * h * 4;
-        if (size > s_ReadRoom) {
-            if (s_ReadTb) SDL_ReleaseGPUTransferBuffer(dev, s_ReadTb);
-            SDL_GPUTransferBufferCreateInfo ti = { .usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, .size = size };
-            s_ReadTb = SDL_CreateGPUTransferBuffer(dev, &ti);
-            s_ReadRoom = s_ReadTb ? size : 0;
-        }
-        if (!s_ReadTb) {
-            continue;
-        }
-        SDL_GPUTexture *srcTex = rt->tex;
-        SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(dev);
-        if (rt->scale > 1) {
-            if (!s_ReadTex || s_ReadW != w || s_ReadH != h) {
-                if (s_ReadTex) SDL_ReleaseGPUTexture(dev, s_ReadTex);
-                SDL_GPUTextureCreateInfo ci = {
-                    .type = SDL_GPU_TEXTURETYPE_2D,
-                    .format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
-                    .usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER,
-                    .width = w, .height = h,
-                    .layer_count_or_depth = 1, .num_levels = 1,
-                };
-                s_ReadTex = SDL_CreateGPUTexture(dev, &ci);
-                s_ReadW = w;
-                s_ReadH = h;
-            }
-            if (s_ReadTex) {
-                SDL_GPUBlitInfo blit = {
-                    .source = { .texture = rt->tex, .w = w * (u32)rt->scale, .h = h * (u32)rt->scale },
-                    .destination = { .texture = s_ReadTex, .w = w, .h = h },
-                    .load_op = SDL_GPU_LOADOP_DONT_CARE,
-                    .filter = SDL_GPU_FILTER_LINEAR,
-                };
-                SDL_BlitGPUTexture(cmd, &blit);
-                srcTex = s_ReadTex;
-            }
-        }
-        SDL_GPUTextureRegion from = { .texture = srcTex, .w = w, .h = h, .d = 1 };
-        SDL_GPUTextureTransferInfo to = { .transfer_buffer = s_ReadTb, .offset = 0 };
-        SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cmd);
-        SDL_DownloadFromGPUTexture(cp, &from, &to);
-        SDL_EndGPUCopyPass(cp);
-        hwSendCommands(cmd, 1);
-
-        /* Preserve bits 24..31 (PSMT8H/PSMT4HL/PSMT4HH textures) when reading back
-         * PSMCT24 targets or PSMCT32 targets whose alpha channel was masked off. */
-        u32 psm = rt->fpsm;
-        if (psm == PSMCT32 && !rt->hasAlpha) {
-            psm = PSMCT24;
-        }
-        u32 pageH = (psm & 7) == 2 ? 64u : 32u;
-        const u32 *px = (const u32 *)SDL_MapGPUTransferBuffer(dev, s_ReadTb, false);
-        if (px) {
-            for (u32 y = 0; y < h; y++) {
-                const u32 *row = px + (size_t)y * w;
-                u32 rowBase = rt->fbp / 32u + (y / pageH) * rt->fbw;
-                for (u32 x = 0; x < w && x < rt->fbw * 64u; x++) {
-                    u32 page = (rowBase + x / 64u) % GS_PAGES;
-                    if (!(rtPages.bits[page / 64] >> (page % 64) & 1ull)) {
-                        x |= 63u;
-                        continue;
-                    }
-                    u32 val = row[x];
-                    if ((psm & 7) == 2) {
-                        u32 r = (val >> 3) & 31u;
-                        u32 g = (val >> 11) & 31u;
-                        u32 b = (val >> 19) & 31u;
-                        u32 a = (val & 0x80000000u) ? 0x8000u : 0u;
-                        val = r | (g << 5) | (b << 10) | a;
-                    }
-                    gsWritePixel(psm, rt->fbp, rt->fbw, x, y, val);
-                }
-            }
-            SDL_UnmapGPUTransferBuffer(dev, s_ReadTb);
-        }
-        for (int word = 0; word < GS_PAGES / 64; word++) {
-            s_DrawnPages.bits[word] &= ~rtPages.bits[word];
-        }
+        hwReadRtPages(dev, i, &rtPages, 0);
     }
 }
 
@@ -2482,7 +2826,11 @@ SDL_GPUTexture *hwGpuDisplay(SDL_GPUCommandBuffer *commands, const FfxDisplaySta
     }
     u32 outW = (u32)(d.width * gsScale), outH = (u32)(d.height * gsScale);
     if (!s_DisplayTex || s_DisplayScale != gsScale) {
-        if (s_DisplayTex) SDL_ReleaseGPUTexture(dev, s_DisplayTex);
+        if (s_DisplayTex) {
+            SDL_ReleaseGPUTexture(dev, s_DisplayTex);
+            s_VramBufBytes -= s_DisplayBytes;
+            s_DisplayBytes = 0;
+        }
         SDL_GPUTextureCreateInfo info = {
             .type = SDL_GPU_TEXTURETYPE_2D,
             .format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
@@ -2492,11 +2840,16 @@ SDL_GPUTexture *hwGpuDisplay(SDL_GPUCommandBuffer *commands, const FfxDisplaySta
             .layer_count_or_depth = 1,
             .num_levels = 1,
         };
-        s_DisplayScale = gsScale;
-        s_DisplayTex = SDL_CreateGPUTexture(dev, &info);
+        s_DisplayTex = createGpuTexChecked(dev, &info, 1, FFX_PICTURE_WIDTH, FFX_PICTURE_HEIGHT);
         if (!s_DisplayTex) {
-            ffxFatal("hw: display tex failed: %s", SDL_GetError());
+            return NULL;
         }
+        s_DisplayScale = gsScale;
+        s_DisplayBytes = (u64)info.width * (u64)info.height * 4ull;
+        s_VramBufBytes += s_DisplayBytes;
+        vramTrackPeak();
+        outW = (u32)(d.width * gsScale);
+        outH = (u32)(d.height * gsScale);
     }
 
     /* Check which display circuit is active (circuit 2 is primary in FFX, fallback to circuit 1) */
@@ -2504,6 +2857,7 @@ SDL_GPUTexture *hwGpuDisplay(SDL_GPUCommandBuffer *commands, const FfxDisplaySta
     int en2 = (int)((display->pmode >> 1) & 1u);
     u64 dispfb = en2 ? display->dispfb2 : (en1 ? display->dispfb1 : display->dispfb2);
     u32 fbp = (u32)((dispfb & 0x1FFu) * 32u);
+    s_LastDisplayFbp = fbp;
     u32 dx = (u32)((dispfb >> 32) & 0x7FFu);
     u32 dy = (u32)((dispfb >> 43) & 0x7FFu);
 
@@ -2597,6 +2951,13 @@ SDL_GPUTexture *hwGpuDisplay(SDL_GPUCommandBuffer *commands, const FfxDisplaySta
 
     *width = (int)outW;
     *height = (int)outH;
+    {
+        static u32 s_LastEvictFrame;
+        if (ffxFrameCount != s_LastEvictFrame) {
+            s_LastEvictFrame = ffxFrameCount;
+            hwReclaimIdle(dev, RT_IDLE_FRAMES, DEPTH_IDLE_FRAMES, TEX_VRAM_BUDGET, 0);
+        }
+    }
     return s_DisplayTex;
 }
 
@@ -2649,6 +3010,8 @@ static void hwVsync(void)
 {
     if (!sdlWindowIsOpen()) {
         sdlCall(hwSubmitOnMain, NULL);
+    } else if (s_NeedReclaim) {
+        sdlCall(hwReclaimOnMain, NULL);
     }
 }
 
@@ -2668,6 +3031,7 @@ static void hwReport(void)
 {
     if (s_HwStats.draws || s_HwStats.frames) {
         double freq = (double)SDL_GetPerformanceFrequency() / 1000.0;
+        const double mb = 1024.0 * 1024.0;
         fprintf(stderr, "ffx: HW GPU: %llu frames, %llu passes, %llu draws (%llu hidden), %llu verts, %llu texUploads (%llu hits), %llu feedbacks, %llu cpuDirty (%.1f ms), record=%.1f ms, fence=%.1f ms, %u pipes\n",
                 s_HwStats.frames, s_HwStats.passes, s_HwStats.draws, s_HwStats.hidden, s_HwStats.verts, s_HwStats.texUploads, s_HwStats.texHits,
                 s_HwStats.feedbacks, s_HwStats.cpuDirtys,
@@ -2675,6 +3039,13 @@ static void hwReport(void)
                 (double)s_HwStats.recordTicks / freq,
                 (double)s_HwStats.fenceTicks / freq,
                 s_PipeCount);
+        fprintf(stderr, "ffx: HW VRAM: live %.1f MB (RT %.1f, depth %.1f, tex %.1f, buf %.1f), peak %.1f MB (RT %.1f, depth %.1f, tex %.1f, buf %.1f)\n",
+                (double)(s_VramRtBytes + s_VramDepthBytes + s_VramTexBytes + s_VramBufBytes) / mb,
+                (double)s_VramRtBytes / mb, (double)s_VramDepthBytes / mb,
+                (double)s_VramTexBytes / mb, (double)s_VramBufBytes / mb,
+                (double)s_VramPeakBytes / mb,
+                (double)s_VramPeakRt / mb, (double)s_VramPeakDepth / mb,
+                (double)s_VramPeakTex / mb, (double)s_VramPeakBuf / mb);
     }
 }
 
