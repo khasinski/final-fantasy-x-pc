@@ -216,6 +216,8 @@ def main():
         "luca": 21.0,
         "thunder": 30.0,
         "calm_lands": 31.5,
+        "airship_bridge": 23.0,
+        "inside_sin": 31.0,
     }
 
     groups = [
@@ -240,7 +242,13 @@ def main():
         if os.path.exists(tmp_card):
             shutil.rmtree(tmp_card)
         shutil.copytree(args.card, tmp_card)
-        for name, event_id in [("luca", 104), ("thunder", 140), ("calm_lands", 223)]:
+        for name, event_id in [
+            ("luca", 104),
+            ("thunder", 140),
+            ("calm_lands", 223),
+            ("airship_bridge", 194),
+            ("inside_sin", 203),
+        ]:
             groups.append((
                 name,
                 [(name, 2200)],

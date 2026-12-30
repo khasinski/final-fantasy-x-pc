@@ -85,6 +85,10 @@ void main()
         float as = clamp(col.a * (255.0 / 128.0), 0.0, 1.0);
         col.rgb = max(vec3(as) - col.rgb * as, vec3(0.0));
         col.a = as;
+    } else if (alphaMode == 3u) {
+        float as = col.a * (255.0 / 128.0);
+        col.rgb = clamp(col.rgb * as, vec3(0.0), vec3(1.0));
+        col.a = clamp(as, 0.0, 1.0);
     } else if ((gsFlags & 512u) != 0u) {
         col.a = max(col.a, 128.0 / 255.0);
     }

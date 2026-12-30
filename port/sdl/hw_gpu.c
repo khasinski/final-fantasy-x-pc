@@ -622,11 +622,19 @@ static u32 classifyBlend(u32 alpha, u32 *alphaMode)
     }
     /* Additive: (Cs - 0) * C + Cd */
     if (a == 0u && b == 2u && d == 1u) {
-        return c == 0u ? HW_BLEND_ADD_SRC : c == 1u ? HW_BLEND_ADD_DST : HW_BLEND_ADD_FIX;
+        if (c == 0u) {
+            *alphaMode = 3u;
+            return HW_BLEND_ADD_SRC;
+        }
+        return c == 1u ? HW_BLEND_ADD_DST : HW_BLEND_ADD_FIX;
     }
     /* Subtractive: (0 - Cs) * C + Cd */
     if (a == 2u && b == 0u && d == 1u) {
-        return c == 0u ? HW_BLEND_SUB_SRC : c == 1u ? HW_BLEND_SUB_DST : HW_BLEND_SUB_FIX;
+        if (c == 0u) {
+            *alphaMode = 3u;
+            return HW_BLEND_SUB_SRC;
+        }
+        return c == 1u ? HW_BLEND_SUB_DST : HW_BLEND_SUB_FIX;
     }
     /* Brighten / logo glow: (Cd - Cs) * C + Cd (PS2 alpha 0x41) */
     if (a == 1u && b == 0u && d == 1u) {
@@ -679,7 +687,7 @@ static void fillBlendState(SDL_GPUColorTargetBlendState *bs, u32 mode)
         bs->dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_CONSTANT_COLOR;
         break;
     case HW_BLEND_ADD_SRC:
-        bs->src_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA;
+        bs->src_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
         bs->dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
         break;
     case HW_BLEND_ADD_DST:
@@ -692,7 +700,7 @@ static void fillBlendState(SDL_GPUColorTargetBlendState *bs, u32 mode)
         break;
     case HW_BLEND_SUB_SRC:
         bs->color_blend_op = SDL_GPU_BLENDOP_REVERSE_SUBTRACT;
-        bs->src_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA;
+        bs->src_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
         bs->dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
         break;
     case HW_BLEND_SUB_DST:

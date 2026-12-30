@@ -7,7 +7,7 @@
 #include <math.h>
 #include <string.h>
 
-enum { RATE = 48000, FRAME = 4, MAX_STOCK = 5 * RATE / 50 * FRAME, TOO_MUCH = RATE / 5 * FRAME, MOST_SPEED = 8 };
+enum { RATE = 48000, FRAME = 4, MAX_STOCK = 5 * RATE / 50 * FRAME, TOO_MUCH = RATE / 2 * FRAME, MOST_SPEED = 8 };
 enum { OLA_WIN = 960, OLA_HOP = 480, OLA_CAP = 16384 };
 
 typedef struct Samples {
@@ -204,16 +204,20 @@ static void soundOnMain(void *arg)
     }
     stalled = 0;
     if (!waiting) {
+        int padBytes = s_Writes ? fieldBytes : stock;
+        if (padBytes > MAX_STOCK) {
+            padBytes = MAX_STOCK;
+        }
         if (s_Writes) {
             s_Empty++;
             ffxLog("audio: output queue ran empty");
         }
-        if (!SDL_PutAudioStreamData(stream, silence, stock)) {
+        if (!SDL_PutAudioStreamData(stream, silence, padBytes)) {
             goto error;
         }
         /* Opening the device can take many fields. Do not try to catch up with the time spent there. */
         sdlRestartClock();
-        waiting = stock;
+        waiting = padBytes;
     }
     if (!SDL_PutAudioStreamData(stream, outData, (int)(outCount * FRAME)) ||
         (!s_Writes && !SDL_ResumeAudioStreamDevice(stream))) {
@@ -225,6 +229,21 @@ static void soundOnMain(void *arg)
     }
     s_Min = waiting < s_Min ? waiting : s_Min;
     s_Max = waiting > s_Max ? waiting : s_Max;
+
+    /* Gentle dynamic rate control (±0.8%, inaudible) so PipeWire/PulseAudio/ALSA
+     * and non-50Hz displays stay smoothly locked without underruns or hard drops. */
+    if (speed == 100 && !fast) {
+        float err = (float)(waiting - stock) / (float)(stock > 0 ? stock : 1);
+        float ratio = 1.0f + err * 0.004f;
+        if (ratio < 0.992f) {
+            ratio = 0.992f;
+        } else if (ratio > 1.008f) {
+            ratio = 1.008f;
+        }
+        SDL_SetAudioStreamFrequencyRatio(stream, ratio);
+    } else {
+        SDL_SetAudioStreamFrequencyRatio(stream, 1.0f);
+    }
 
     /* Normally stay within 1% of the field rate. A slow device (including a virtual audio
      * driver) can fall behind by more than that. Above 140 ms, drain the excess over

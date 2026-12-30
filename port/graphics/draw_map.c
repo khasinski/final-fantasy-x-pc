@@ -253,6 +253,10 @@ static CachedMapNode *buildCachedMapNode(CachedMapNode *slot, const void *data, 
             }
             u8 hasMat = (group.header[2][0] & 0x7FFF) != 0;
             u32 prim = (group.header[8][1] >> 15) & 0x7FF;
+            if (prim & 0x40) {
+                cacheable = 0;
+                goto done;
+            }
             /* Unpack streams: [0..vertices) = colour, [vertices..2*vertices) = texture (st), [2*vertices..3*vertices) = position */
             const F4 *colS = group.streams;
             const F4 *stS = group.streams + vertices;

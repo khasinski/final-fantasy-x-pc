@@ -16,7 +16,11 @@ const char *const settingsPadNames[PAD_KEYS] = {
 };
 
 const Settings settingsDefaults = {
+    .resolution = 1,
+    .scaling = SCALING_SHARP,
     .software = 2,
+    .sharpen = SHARPEN_SUBTLE,
+    .aniso = ANISO_8X,
     .volume = VOLUME_STEPS, .vibration = VIBRATION_STEPS,
     .keys = {
         SDL_SCANCODE_1, SDL_SCANCODE_3, SDL_SCANCODE_Q, SDL_SCANCODE_E, SDL_SCANCODE_V, SDL_SCANCODE_C, SDL_SCANCODE_X, SDL_SCANCODE_Z,
