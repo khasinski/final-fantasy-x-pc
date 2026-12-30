@@ -39,7 +39,8 @@ int Sg_MenuSetReserve(s32 a);
 PartySlot *MsGetSavePlayerPtr(int id);
 void SndSepPlaySimple(int handle);
 s8 MsBattleGetStatus(void);
-extern int g_MovieMode, g_TkMenuMainMode;
+void TkBackupEventJump(SaveData *r);
+extern int g_MovieMode, g_TkMenuMainActiveMask;
 
 void ffxFeaturesSetBugfixes(int on)
 {
@@ -140,6 +141,12 @@ static void showHudToast(const char *text)
     ffxHudToast(text);
 }
 
+static int isBootOrTitleEvent(int eventId, int mapId)
+{
+    return eventId <= 0 || eventId == 23 || eventId == 348 || eventId == 349 ||
+           mapId <= 0 || mapId == 692 || mapId == 0xFFFF;
+}
+
 /* Write an atomic backup save into <card>/autosave.bin on major map/event transitions
  * or every 5 minutes of active field play. Kept separate from PS2 save slots. */
 void ffxAutosaveUpdate(int eventId, int mapId, int inBattle, int inMovie, int inMenu)
@@ -153,8 +160,8 @@ void ffxAutosaveUpdate(int eventId, int mapId, int inBattle, int inMovie, int in
     if (!ffxFeatures.autosave || !ffxOptions.card) {
         return;
     }
-    /* Ignore title/boot screens (event 0/23), battles, movies, and menus. */
-    if (eventId <= 0 || eventId == 23 || mapId <= 0 || inBattle || inMovie || inMenu) {
+    /* Ignore title/boot/logo screens (events 0, 23, 348, 349 / map 692), battles, movies, and menus. */
+    if (isBootOrTitleEvent(eventId, mapId) || inBattle || inMovie || inMenu) {
         return;
     }
     save = TkGetSaveEventAddress();
@@ -191,7 +198,7 @@ void ffxSaveSphereUpdate(int eventId, int mapId, int inBattle, int inMovie, int 
         return;
     }
     s_SaveSphereRequested = 0;
-    if (eventId <= 0 || eventId == 23 || mapId <= 0 || inBattle || inMovie || inMenu || !g_TkSceneActive) {
+    if (isBootOrTitleEvent(eventId, mapId) || inBattle || inMovie || inMenu || !g_TkSceneActive) {
         ffxLog("save sphere: unavailable here (event %d, map %d)", eventId, mapId);
         showHudToast("SAVE SPHERE UNAVAILABLE");
         return;
@@ -207,6 +214,14 @@ void ffxSaveSphereUpdate(int eventId, int mapId, int inBattle, int inMovie, int 
         }
         if (p->mp < p->maxMp) {
             p->mp = p->maxMp;
+        }
+    }
+    {
+        SaveData *save = TkGetSaveEventAddress();
+        if (save) {
+            save->resume.eventId = (u16)eventId;
+            save->resume.entry = save->location.entry;
+            TkBackupEventJump(save);
         }
     }
     SndSepPlaySimple(0x80000032);
@@ -245,7 +260,7 @@ void ffxQuickSaveUpdate(int eventId, int mapId, int inBattle, int inMovie, int i
         showHudToast("QUICKSAVE: NO CARD");
         return;
     }
-    if (eventId <= 0 || eventId == 23 || mapId <= 0 || inBattle || inMovie || inMenu) {
+    if (isBootOrTitleEvent(eventId, mapId) || inBattle || inMovie || inMenu) {
         ffxLog("quicksave: unavailable here (event %d, map %d)", eventId, mapId);
         showHudToast("QUICKSAVE UNAVAILABLE");
         return;
@@ -319,13 +334,13 @@ void ffxQuickLoadUpdate(void)
     }
     eventId = packed.body.location.eventId;
     entry = packed.body.location.entry;
-    if (eventId <= 0 || eventId == 23) {
+    if (isBootOrTitleEvent(eventId, packed.body.location.map)) {
         ffxLog("quickload: invalid event %d in %s", eventId, path);
         showHudToast("QUICKSAVE CORRUPT");
         return;
     }
     if (!g_TkSceneActive || g_TkEventJumpRequest || MsBattleGetStatus() != 0 ||
-        g_MovieMode != 0 || g_TkMenuMainMode != 0 ||
+        g_MovieMode != 0 || g_TkMenuMainActiveMask != 0 ||
         !g_AtelCurCtrlWork || !(g_AtelCurCtrlWork->flags.w & 0x80)) {
         ffxLog("quickload: unavailable here");
         showHudToast("QUICKLOAD UNAVAILABLE");

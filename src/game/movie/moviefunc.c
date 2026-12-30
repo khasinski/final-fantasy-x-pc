@@ -138,6 +138,12 @@ void MovieMainUpdate(void)
             if (g_MovieReady == 0) {
                 return;
             }
+            if (ffxCutsceneSkipActive) {
+                g_MovieWork->flags |= MOVIE_FLAG_FINISHED | MOVIE_FLAG_LAST_PICTURE;
+                g_MovieFrameNo = g_MovieWork->totalFrames + 1;
+                MovieStopAndRelease();
+                return;
+            }
             MovieStr_SetWork(MovieWorkAlloc());
             Sg_GetDBuffDC(&dc);
             g_MovieWork->drawBuffer = dc & 1;

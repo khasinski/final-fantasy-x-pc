@@ -17,8 +17,7 @@
 enum { MESSAGE_WINDOWS = 8, TEXT_BYTES = 160 };
 
 s8 MsBattleGetStatus(void);
-int Atel_CtrlRunning(int strict);
-extern int g_MovieMode, g_TkMenuMainMode;
+extern int g_MovieMode, g_TkMenuMainMode, g_TkMenuMainActiveMask;
 
 /* The game's text code: letters, digits and punctuation only; everything else is a dot */
 static void decode(char *out, const u8 *text)
@@ -140,16 +139,19 @@ void ffxWatchGame(void)
     }
     change("movie mode", &movie, g_MovieMode);
     change("menu mode", &menu, g_TkMenuMainMode);
-    ffxCrashEventId = save->location.eventId;
-    ffxCrashMapId = save->location.map;
-    ffxCrashBattleStatus = battle;
-    ffxCrashMovieMode = movie;
-    ffxCrashMenuMode = menu;
-    ffxCutsceneSkipUpdate(battle == 1, menu != 0,
-                          movie == 0 && battle != 1 && menu == 0 && AtelGetCurCtrlWork() != 0 && Atel_CtrlRunning(1));
-    ffxAutosaveUpdate(save->location.eventId, save->location.map, battle == 1, movie != 0, menu != 0);
-    ffxQuickSaveUpdate(save->location.eventId, save->location.map, battle == 1, movie != 0, menu != 0);
-    ffxSaveSphereUpdate(save->location.eventId, save->location.map, battle == 1, movie != 0, menu != 0);
+    {
+        int inMenu = g_TkMenuMainActiveMask != 0;
+
+        ffxCrashEventId = save->location.eventId;
+        ffxCrashMapId = save->location.map;
+        ffxCrashBattleStatus = battle;
+        ffxCrashMovieMode = movie;
+        ffxCrashMenuMode = inMenu ? g_TkMenuMainMode : 0;
+        ffxCutsceneSkipUpdate(battle == 1, inMenu, Sg_GetPlayer() != 0);
+        ffxAutosaveUpdate(save->location.eventId, save->location.map, battle == 1, movie != 0, inMenu);
+        ffxQuickSaveUpdate(save->location.eventId, save->location.map, battle == 1, movie != 0, inMenu);
+        ffxSaveSphereUpdate(save->location.eventId, save->location.map, battle == 1, movie != 0, inMenu);
+    }
     ffxLightningUpdate(save->location.eventId);
     for (i = 0; i < MESSAGE_WINDOWS; i++) {
         const MessageWindowSet *w = g_TOMessageWindows[i];

@@ -1,5 +1,6 @@
 /* libpad: a DualShock 2 in port 1. Its state comes from a script, see "Pads" in docs/PLATFORM.md. */
 #include "platform.h"
+#include "ffx_features.h"
 #ifdef FFX_SDL
 #include "sdl_host.h"
 #endif
@@ -102,6 +103,22 @@ void ffxPadVsync(void)
 #ifdef FFX_SDL
     sdlPad(&s_Buttons, s_Stick);
 #endif
+    if (ffxFeatures.cutsceneSkip) {
+        /* Hold Start (bit 11) + Select (bit 8) for ~0.5s (25 vsyncs) to toggle cutscene skip.
+         * Swallow both buttons while held together so Start does not pause the game. */
+        static int comboHeld, comboFired;
+        int both = ((s_Buttons & ((1 << 8) | (1 << 11))) == ((1 << 8) | (1 << 11)));
+
+        if (both) {
+            s_Buttons &= (u16)~((1 << 8) | (1 << 11));
+            if (!comboFired && ++comboHeld >= 25) {
+                comboFired = 1;
+                ffxCutsceneSkipToggle();
+            }
+        } else {
+            comboHeld = comboFired = 0;
+        }
+    }
 }
 
 int scePadInit(int mode)

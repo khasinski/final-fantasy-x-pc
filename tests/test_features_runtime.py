@@ -1,0 +1,214 @@
+"""Runtime tests for cutscene skip, autosave, quicksave, and quickload (requires FFX_DISC)."""
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+SENTINEL = b"SENTINEL_PLAYER_AUTOSAVE_DO_NOT_OVERWRITE"
+
+
+def find_disc():
+    disc = os.environ.get("FFX_DISC")
+    if not disc or not Path(disc).exists():
+        print("FFX_DISC not set or missing; skipping features_runtime")
+        sys.exit(77)
+    return disc
+
+
+def rpc(sock, obj):
+    sock.sendall((json.dumps(obj) + "\n").encode())
+    buf = b""
+    while b"\n" not in buf:
+        chunk = sock.recv(65536)
+        if not chunk:
+            return {}
+        buf += chunk
+    return json.loads(buf.split(b"\n", 1)[0])
+
+
+def test_boot_preserves_autosave(ffx, disc, tmp):
+    """autosave.bin on the card must NOT be overwritten on boot/title screens (events 348/349)."""
+    card = tmp / "card_boot"
+    card.mkdir()
+    autosave = card / "autosave.bin"
+    autosave.write_bytes(SENTINEL)
+
+    res = subprocess.run([
+        ffx, "--disc", disc, "--card", str(card), "--renderer", "null", "--sound", "null",
+        "--clock", "20260101120000", "--autosave", "--vsyncs", "1600", "--hang", "30"
+    ], capture_output=True, text=True)
+    assert res.returncode == 0, f"boot run failed (rc={res.returncode}):\n{res.stderr[-1000:]}"
+    assert autosave.read_bytes() == SENTINEL, "autosave.bin was overwritten on boot/title screens!"
+    assert "autosave (" not in res.stderr, f"unexpected autosave on boot/title:\n{res.stderr}"
+    print("PASS: boot/title screens preserve autosave.bin")
+
+
+def test_new_game_cutscene_skip_and_autosave(ffx, disc, tmp):
+    """Cutscene skip stays active across the post-Name-Entry cutscene & FMV and stops on player control;
+    autosave keeps working after Name Entry (when g_TkMenuMainMode stays non-zero)."""
+    card = tmp / "card_ng"
+    card.mkdir()
+    autosave = card / "autosave.bin"
+    autosave.write_bytes(SENTINEL)
+
+    pad = tmp / "new_game_skip.pad"
+    base_pad = (HERE / "new_game.pad").read_text()
+    # Hold Start+Select at 33500 (during Dream Zanarkand stadium cutscene & FMV -> highway)
+    # and also check autosave after Name Entry (menu mode 0x80000 at ~15694).
+    pad.write_text(base_pad + "\n33500 30 START SELECT\n")
+
+    res = subprocess.run([
+        ffx, "--disc", disc, "--card", str(card), "--renderer", "null", "--sound", "null",
+        "--clock", "20260101120000", "--cutscene-skip", "--autosave",
+        "--pad", str(pad), "--vsyncs", "40000", "--hang", "60"
+    ], capture_output=True, text=True)
+    assert res.returncode == 0, f"new_game skip failed (rc={res.returncode}):\n{res.stderr[-1500:]}"
+    log = res.stderr
+    assert "cutscene skip: active" in log, f"cutscene skip never activated:\n{log[-1500:]}"
+    assert "cutscene skip: finished" in log, f"cutscene skip never finished on player control:\n{log[-1500:]}"
+
+    # Verify skip lasted > 500 vsyncs (not killed immediately by stale g_TkMenuMainMode)
+    active_v = finished_v = None
+    for line in log.splitlines():
+        if "cutscene skip: active" in line and active_v is None:
+            active_v = int(line.split("]")[0].split()[-1])
+        elif "cutscene skip: finished" in line and active_v is not None and finished_v is None:
+            finished_v = int(line.split("]")[0].split()[-1])
+    assert active_v is not None and finished_v is not None, "could not parse skip timestamps"
+    span = finished_v - active_v
+    assert span >= 500, f"cutscene skip ended too early ({span} vsyncs: {active_v} -> {finished_v})"
+
+    # Verify autosave ran AFTER Name Entry (menu mode: 524288) and replaced sentinel with real save
+    assert "menu mode: 524288" in log, "expected Name Entry menu mode 524288 in log"
+    after_name = log.split("menu mode: 524288", 1)[1]
+    assert "autosave (" in after_name, f"autosave stopped working after Name Entry:\n{after_name[-1000:]}"
+    assert autosave.stat().st_size > 20000, f"autosave.bin not written properly ({autosave.stat().st_size} B)"
+    print(f"PASS: cutscene skip active {span} vsyncs ({active_v}->{finished_v}), autosave active after Name Entry")
+
+
+def connect_dbg(port):
+    for _ in range(100):
+        try:
+            return socket.create_connection(("127.0.0.1", port), timeout=5)
+        except OSError:
+            time.sleep(0.1)
+    raise AssertionError(f"could not connect to atel-debug on port {port}")
+
+
+def test_load_save_quicksave_quickload_autosave(ffx, disc, tmp):
+    """After loading a real save (which sets g_TkMenuMainMode = 0x100000 permanently),
+    autosave, quicksave, and quickload all continue working."""
+    card = tmp / "card_qs"
+    card.mkdir()
+
+    # Step 1: create a real PS2 save in slot 1 via Save Sphere Anywhere on event 368.
+    pad_save = tmp / "make_save.pad"
+    pad_save.write_text(
+        "1400 4 START\n1570 4 DOWN\n1610 4 CROSS EVERY=60 UNTIL=2020\n"
+        "2250 4 CROSS EVERY=60 UNTIL=25000\n"
+    )
+    port1 = 19965
+    p1 = subprocess.Popen([
+        ffx, "--disc", disc, "--card", str(card), "--renderer", "null", "--sound", "null",
+        "--clock", "20260101120000", "--probe", "event:368", "--probe-at", "2050",
+        "--pad", str(pad_save), "--atel-debug", "--atel-debug-port", str(port1), "--hang", "45"
+    ], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    s1 = connect_dbg(port1)
+    for _ in range(250):
+        st = rpc(s1, {"cmd": "status"})
+        if st.get("event_id") == 368 and st.get("vsync", 0) >= 2180:
+            break
+        time.sleep(0.05)
+    rpc(s1, {"cmd": "savesphere"})
+    save_entries = []
+    for _ in range(200):
+        save_entries = [
+            p for p in card.rglob("*")
+            if p.is_file() and p.name != "autosave.bin" and p.stat().st_size > 20000
+        ]
+        if save_entries:
+            time.sleep(0.3)
+            break
+        time.sleep(0.05)
+    rpc(s1, {"cmd": "stop_game"})
+    s1.close()
+    _, err1 = p1.communicate(timeout=20)
+    assert p1.returncode == 0, f"save creation failed (rc={p1.returncode}):\n{err1[-1000:]}"
+    assert save_entries, f"no PS2 save created on card:\n{err1[-1000:]}"
+
+    # Step 2: fresh launch, load slot 1 via the real Load Game menu (sets g_TkMenuMainMode = 0x100000),
+    # then verify autosave, quicksave, and quickload all work.
+    autosave = card / "autosave.bin"
+    autosave.write_bytes(SENTINEL)
+    pad_load = tmp / "load_save.pad"
+    pad_load.write_text("1400 4 START\n1610 4 CROSS EVERY=60 UNTIL=2300\n")
+    port2 = 19966
+    p2 = subprocess.Popen([
+        ffx, "--disc", disc, "--card", str(card), "--renderer", "null", "--sound", "null",
+        "--clock", "20260101120000", "--autosave",
+        "--pad", str(pad_load), "--atel-debug", "--atel-debug-port", str(port2), "--hang", "45"
+    ], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    s2 = connect_dbg(port2)
+    for _ in range(300):
+        st = rpc(s2, {"cmd": "status"})
+        if st.get("event_id") == 368 and st.get("vsync", 0) >= 2400:
+            break
+        time.sleep(0.05)
+    assert st.get("event_id") == 368, f"Load Game did not reach event 368 (got {st})"
+
+    # Trigger quicksave (F6)
+    rpc(s2, {"cmd": "quicksave"})
+    qs_path = card / "quicksave.bin"
+    for _ in range(100):
+        if qs_path.exists() and qs_path.stat().st_size > 20000:
+            break
+        time.sleep(0.05)
+    assert qs_path.exists() and qs_path.stat().st_size > 20000, "quicksave.bin was not created after Load Game"
+
+    # Trigger quickload (F9)
+    rpc(s2, {"cmd": "quickload"})
+    time.sleep(0.5)
+
+    # Trigger event transition to verify autosave fires AFTER Load Game (menu mode 0x100000)
+    rpc(s2, {"cmd": "jump", "event_id": 72})
+    for _ in range(200):
+        st = rpc(s2, {"cmd": "status"})
+        if st.get("event_id") == 72:
+            break
+        time.sleep(0.05)
+    time.sleep(0.3)
+    rpc(s2, {"cmd": "stop_game"})
+    s2.close()
+    _, err2 = p2.communicate(timeout=20)
+    assert p2.returncode == 0, f"load/quicksave/quickload run failed (rc={p2.returncode}):\n{err2[-1000:]}"
+    assert "menu mode: 1048576" in err2, f"expected Load Game menu mode 1048576 (0x100000):\n{err2[-1000:]}"
+    after_load = err2.split("menu mode: 1048576", 1)[1]
+    assert "quicksave: event 368" in after_load, f"quicksave log missing after Load Game:\n{after_load[-1000:]}"
+    assert "quickload: event 368" in after_load, f"quickload log missing after Load Game:\n{after_load[-1000:]}"
+    assert "autosave (transition): event 368" in after_load, f"autosave log missing after Load Game:\n{after_load[-1000:]}"
+    assert "autosave (transition): event 72" in after_load, f"autosave on transition missing after Load Game:\n{after_load[-1000:]}"
+    assert autosave.stat().st_size > 20000, f"autosave.bin not written after Load Game ({autosave.stat().st_size} B)"
+    print("PASS: after Load Game (g_TkMenuMainMode=0x100000), autosave, quicksave, and quickload work")
+
+
+def main():
+    if len(sys.argv) < 2:
+        print("usage: test_features_runtime.py <ffx_binary>", file=sys.stderr)
+        sys.exit(2)
+    ffx = sys.argv[1]
+    disc = find_disc()
+    with tempfile.TemporaryDirectory(prefix="ffx_feat_test_") as td:
+        tmp = Path(td)
+        test_boot_preserves_autosave(ffx, disc, tmp)
+        test_load_save_quicksave_quickload_autosave(ffx, disc, tmp)
+        test_new_game_cutscene_skip_and_autosave(ffx, disc, tmp)
+
+
+if __name__ == "__main__":
+    main()

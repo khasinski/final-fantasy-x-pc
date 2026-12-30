@@ -5,6 +5,7 @@
 
 #include "platform.h"
 #include "atel_dbg.h"
+#include "ffx_features.h"
 
 #include "game_libc.h"
 #include "ffx/globals.h"
@@ -1600,6 +1601,30 @@ static void handle_line(char *line)
         sb_init(&sb, 128);
         start_reply(&sb, id, 1);
         sb_appendf(&sb, ",\"event_id\":%ld,\"entry\":%ld,\"queued\":true}", eventId, entry);
+        send_line(sb.data);
+        sb_free(&sb);
+    } else if (!strcmp(cmd, "quicksave")) {
+        ffxQuickSaveRequest();
+        StrBuf sb;
+        sb_init(&sb, 64);
+        start_reply(&sb, id, 1);
+        sb_appendf(&sb, "}");
+        send_line(sb.data);
+        sb_free(&sb);
+    } else if (!strcmp(cmd, "quickload")) {
+        ffxQuickLoadRequest();
+        StrBuf sb;
+        sb_init(&sb, 64);
+        start_reply(&sb, id, 1);
+        sb_appendf(&sb, "}");
+        send_line(sb.data);
+        sb_free(&sb);
+    } else if (!strcmp(cmd, "savesphere")) {
+        ffxSaveSphereRequest();
+        StrBuf sb;
+        sb_init(&sb, 64);
+        start_reply(&sb, id, 1);
+        sb_appendf(&sb, "}");
         send_line(sb.data);
         sb_free(&sb);
     } else if (!strcmp(cmd, "stop_game")) {
