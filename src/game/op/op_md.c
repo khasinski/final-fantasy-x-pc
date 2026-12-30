@@ -57,6 +57,9 @@
 #include "ffx/platform_cd.h"
 #include "op_vu0.h"
 #include "op_md_scratch.h"
+#ifdef FFX_TARGET_INTL
+#include "op_deferred.h"
+#endif
 #include "ffx/host_hooks.h"
 
 extern s32 g_OpMdPrimSizeTable[];
@@ -197,7 +200,7 @@ void op_md_copy(u_long128 *src, u_long128 *dst)
 /* Moves the textures of a model that lie between the addresses first and last: the lowest texture base of the model goes
  * to the one in tex0, the lowest palette base likewise, and the distances between the textures stay.
  * DEBT(FAKE): OP_TEX0_BASES takes the two bases out of tex0 in asm */
-void op_md_tex0_change_limit(OmdH *model, u64 tex0, s32 first, s32 last)
+OpTex0Result op_md_tex0_change_limit(OmdH *model, u64 tex0, s32 first, s32 last)
 {
     u16 firstTbp = first;
     u16 lastTbp = last;
@@ -209,6 +212,7 @@ void op_md_tex0_change_limit(OmdH *model, u64 tex0, s32 first, s32 last)
 #ifdef FFX_TARGET_INTL
     int minTbp EE_ONLY();
     int minCbp EE_ONLY();
+    u64 origTex0 = 0;
 #else
     s16 minTbp;
     s16 minCbp;
@@ -252,9 +256,18 @@ void op_md_tex0_change_limit(OmdH *model, u64 tex0, s32 first, s32 last)
         u8 type = (u8)group->ptype;
 
         if (group->ptype == OMD_PRIM_END) {
+#ifdef FFX_TARGET_INTL
+            return origTex0;
+#else
             return;
+#endif
         }
         if (type & OMD_PRIM_TEXTURED) {
+#ifdef FFX_TARGET_INTL
+            if (origTex0 == 0) {
+                origTex0 = ((u64)group->tex0.words[1] << 32) | group->tex0.words[0];
+            }
+#endif
             base = group->tex0.halves[0] & TEX0_BASE_MASK;
             if (base >= firstTbp && base <= lastTbp) {
                 base -= minTbp;
@@ -277,16 +290,16 @@ void op_md_tex0_change_limit(OmdH *model, u64 tex0, s32 first, s32 last)
 }
 
 /* The same for all textures of the model. */
-void op_md_tex0_change(OmdH *model, u64 tex0) {
-    op_md_tex0_change_limit(model, tex0, 0, TEX0_BASE_MASK + 1);
+OpTex0Result op_md_tex0_change(OmdH *model, u64 tex0) {
+    return op_md_tex0_change_limit(model, tex0, 0, TEX0_BASE_MASK + 1);
 }
 
 /* op_md_tex0_change with the two bases as numbers instead of a TEX0. */
-void op_md_tex0_change_tbp_cbp(OmdH *model, u16 tbp, u16 cbp) {
+OpTex0Result op_md_tex0_change_tbp_cbp(OmdH *model, u16 tbp, u16 cbp) {
     u64 tex0;
 
     OP_TEX0_FROM_BASES(tex0, tbp, cbp);
-    op_md_tex0_change(model, tex0);
+    return op_md_tex0_change(model, tex0);
 }
 
 /* The same for the textures between firstTbp and lastTbp. */
@@ -2843,6 +2856,7 @@ void *op_shape_draw(OpShapePacket *sourceShape, ShapeDrawParams *draw)
             OpDeferredPacket *pkt EE_ONLY() = EE_GET(OpDeferredPacket *, draw->packet);
             ShapeDrawParams *copy EE_ONLY() = (ShapeDrawParams *)pkt->request;
             s32 scale;
+            s32 lastDepth;
             u_long128 middle EE_ONLY();
             void *secondMatrix = EE_GET(void *, draw->secondMatrix);
             /* The packet snapshots three quadwords, including 16 bytes

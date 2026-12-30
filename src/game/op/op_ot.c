@@ -437,6 +437,7 @@ void op_texflush(void)
 
 /* Sends the ordering tables of a frame and runs the callbacks between them. A callback can draw at once over PATH3 or add packets
  * to the tables that are not sent yet. */
+#ifndef FFX_TARGET_INTL
 void op_ot_draw(void) {
     s32 startTime;
 
@@ -477,6 +478,7 @@ void op_ot_draw(void) {
     op_func_final_run();
     g_OpOtDrawTime[0] = EE_T0_COUNT - startTime;
 }
+#endif
 
 /* Link a bucket into the doubly linked chain: next is the following bucket, last points to the bucket itself (empty).
  * DEBT(ORDER): the notes of do { } while (0) keep the order; the two stores in place 3 instructions off */

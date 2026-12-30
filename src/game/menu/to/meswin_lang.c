@@ -17,6 +17,7 @@ static inline void set_message_text(TOMsgWindow *message, u8 *start, u8 *page, u
     message->text = end;
 }
 
+#ifndef FFX_MSG_US
 void TOSwapInternationalMessageWindow(void)
 {
 #ifndef FFX_MSG_EARLY
@@ -44,3 +45,4 @@ void TOSwapInternationalMessageWindow(void)
     }
 #endif
 }
+#endif

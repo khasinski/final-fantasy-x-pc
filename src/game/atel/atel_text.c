@@ -31,12 +31,13 @@ int AtelGetTextEntryOptions(AtelTextEntry *messages, int index) {
     return entry->options;
 }
 
+#ifdef FFX_TARGET_JP
+char *Msg_Get(int index, int secondary) {
+    EvGameState *ctrl = AtelGetCurCtrlWork();
+    void *text = ctrl->messages;
+#else
 char *Msg_Get(int index, int secondary, int alternateTable) {
     EvGameState *ctrl = AtelGetCurCtrlWork();
-#ifdef FFX_TARGET_JP
-    void *text = ctrl->messages;
-    (void)alternateTable;
-#else
     void *text = alternateTable ? ctrl->alternateMessages : ctrl->messages;
 #endif
 
@@ -49,19 +50,35 @@ char *Msg_Get(int index, int secondary, int alternateTable) {
 }
 
 char *Msg_Text(int index) {
+#ifdef FFX_TARGET_JP
+    return Msg_Get(index, ATEL_PRIMARY_STRING);
+#else
     return Msg_Get(index, ATEL_PRIMARY_STRING, ATEL_MAIN_MESSAGES);
+#endif
 }
 
 char *Msg_TextAlt(int index) {
+#ifdef FFX_TARGET_JP
+    return Msg_Get(index, ATEL_SECONDARY_STRING);
+#else
     return Msg_Get(index, ATEL_SECONDARY_STRING, ATEL_MAIN_MESSAGES);
+#endif
 }
 
 char *Msg_Text1(int index) {
+#ifdef FFX_TARGET_JP
+    return Msg_Get(index, ATEL_PRIMARY_STRING);
+#else
     return Msg_Get(index, ATEL_PRIMARY_STRING, ATEL_ALTERNATE_MESSAGES);
+#endif
 }
 
 /* Options always come from the main table, even when the text does not. */
+#ifdef FFX_TARGET_JP
+int AtelGetMessageOptions(int index) {
+#else
 int AtelGetMessageOptions(int index, int unused) {
+#endif
     EvGameState *ctrl = AtelGetCurCtrlWork();
 
     return ctrl->messages ? AtelGetTextEntryOptions(ctrl->messages, index) : 0;

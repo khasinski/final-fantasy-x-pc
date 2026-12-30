@@ -176,6 +176,8 @@ void MsBattleInit(void)
     GetCD()->sync(0);
 
 #ifdef FFX_BTL_EARLY
+    {
+    int size;
     btl.commandTableSize = GetCD()->fileSize(2);
     Sg_MemSetAlign(0x40);
     btl.commandTable = user_malloc(btl.commandTableSize, MEM_OWNER_MASA, g_MsCommandMemLabel, -1);
@@ -203,6 +205,7 @@ void MsBattleInit(void)
     MsMemCheckRegist(btl.autoAbilityTable, btl.autoAbilityTableSize);
     GetCD()->readFile(9, btl.autoAbilityTable, 0, 0);
     GetCD()->sync(0);
+    }
 #else
     loadCtbBase();
 #endif
@@ -1476,7 +1479,11 @@ int MsBattlePreloadMenuText(int idx) {
     int r = 0;
     if (v >= 0) {
         r = -1;
+#ifdef FFX_BTL_EARLY
+        MsMenuReadText(v);
+#else
         MsMenuReadText(v, 1);
+#endif
     }
     return r;
 }

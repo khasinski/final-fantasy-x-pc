@@ -110,8 +110,8 @@ static void testBattleLayouts(void)
 #ifdef FFX_BTL_LEGACY
     CHECK_EQ(sizeof(MsShakeParam), 0x0C);
     CHECK_EQ(sizeof(MsScreen), 0x190);
-    /* Tail of MsCameraTrack from e5B0[3] + pad is 0x30 bytes (0x5E0 - 0x5B0) */
-    CHECK_EQ(sizeof(MsCameraTrack) - offsetof(MsCameraTrack, e5B0), 0x30);
+    /* Tail of MsCameraTrack from shake[3] + pad is 0x30 bytes (0x5E0 - 0x5B0) */
+    CHECK_EQ(sizeof(MsCameraTrack) - offsetof(MsCameraTrack, shake), 0x30);
     if (sizeof(void *) == 4) {
         CHECK_EQ(sizeof(MsCameraTrack), 0x5E0);
         CHECK_EQ(sizeof(MsCameraState), 0xD20);

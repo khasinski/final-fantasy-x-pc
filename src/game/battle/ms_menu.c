@@ -31,7 +31,11 @@ void MsMenuInitText(void) {
     }
 }
 
+#ifdef FFX_BTL_EARLY
+int MsMenuReadText(int i) {
+#else
 int MsMenuReadText(int i, int flag) {
+#endif
     if ((u32)i < 0x11) {
         CdReadArgs arg;
         BattleExcelFile *r = &g_BtlMenuText[i];

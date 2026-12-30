@@ -791,7 +791,6 @@ u16 *opu_gs_etc(ScriptThread *th, u16 *instruction)
 
 #ifdef FFX_TARGET_INTL
 extern u64 g_GsEnvFrameEntry;
-extern void *g_SgPacketPtr;
 s32 g_OpFilterTileX[] = {0, 256, 0, 256};
 s32 g_OpFilterTileY[] = {0, 0, 208, 208};
 void op_filter_color(void *dst, void *src, int count, u32 color, float a, float b);
@@ -814,7 +813,7 @@ void op_filter_frame(void *arg, void *unused)
     image.y = 0;
     image.width = 256;
     image.height = 208;
-    pixels = g_SgPacketPtr;
+    pixels = (u_long128 *)EE_GET(void *, g_SgPacketPtr);
     for (i = 0; i < 4; i++) {
         image.x = g_OpFilterTileX[i];
         image.y = g_OpFilterTileY[i];

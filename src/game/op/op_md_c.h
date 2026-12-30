@@ -25,6 +25,7 @@ enum {
     MD_CLOCKWISE = 0x100,   /* the visible side is the other one */
     MD_WIDE_VERTEX = 0x200, /* vertices of OP_MD_TRANSFORM_VERTS_CHARA: 0x20 bytes, with the fog value */
     MD_FACE20 = 0x400,      /* OmdTriangle20 records, 9 quadwords of packet per face */
+    MD_OVERLAY = 0x800,     /* Korean two-pass overlay: 0x20-byte vertices with UV offset in second row */
 };
 
 /* Packets and tables count in quadwords. A packet starts with its DMA tag, the GIF tag stands behind it. */
@@ -278,7 +279,7 @@ static inline u8 *opMdWriteFace(u8 *out, const u8 **record, const ModelRenderScr
 
     *record = opMdReadFace(*record, form, &face);
     for (corner = 0; corner < corners; corner++) {
-        screen[corner] = vu0m_load(vertexRows + face.v[corner] * (form & MD_WIDE_VERTEX ? MD_WIDE_VERTEX_SIZE : MD_QWORD));
+        screen[corner] = vu0m_load(vertexRows + face.v[corner] * (form & (MD_WIDE_VERTEX | MD_OVERLAY) ? MD_WIDE_VERTEX_SIZE : MD_QWORD));
     }
     if (opMdBackFace(scratch, form, screen) || opMdOutside(screen, corners, bounds)) {
         return 0;
@@ -289,7 +290,13 @@ static inline u8 *opMdWriteFace(u8 *out, const u8 **record, const ModelRenderScr
 
         *depth = (s32)((u32)*depth + (u32)xyz.i[2]);
         if (form & MD_TEX) {
-            vu0m_store(out, vu0m_scalev(opMdFaceUv(scratch, form, &face, corner, 1), screen[corner].f[3], 3));
+            Vu0Vec uv = opMdFaceUv(scratch, form, &face, corner, 1);
+            if (form & MD_OVERLAY) {
+                Vu0Vec ofs = vu0m_load(vertexRows + face.v[corner] * MD_WIDE_VERTEX_SIZE + MD_QWORD);
+                uv.f[0] += ofs.f[0];
+                uv.f[1] += ofs.f[1];
+            }
+            vu0m_store(out, vu0m_scalev(uv, screen[corner].f[3], 3));
             out += MD_QWORD;
         }
         vu0m_store(out, vu0m_ftoiv(opMdFaceColor(scratch, form, &face, corner, rows), 0, 4));

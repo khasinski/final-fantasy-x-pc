@@ -590,12 +590,14 @@ int MsChrRelifeByMask(Actor *actor, int mask, int resetStatusEffects)
     return ret;
 }
 
+#ifndef FFX_BTL_LEGACY
 int Native_7050_btlResetParam(Actor *a, int *out, ScriptCtx *ctx) {
     int v = AtelPopStackInteger(a, ctx);
     int r = MsChrRelifeByMask(a, MsGetChrBit(*AtelGetBattleIdAdrs2(a), v, 0, 1), -1);
     *out = r;
     return r;
 }
+#endif
 
 int Native_7050_btlResetParam_Poll(int a, int *b) {
     return MsGetNativePollResult(b);

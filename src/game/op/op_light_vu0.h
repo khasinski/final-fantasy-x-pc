@@ -171,20 +171,42 @@ static inline Vu0Vec opMdPackedVector(const s16 *values, int fraction)
     return vu0m_vec(values[0] * unit, values[1] * unit, values[2] * unit, unit);
 }
 
-static inline void opMdPointLight(const OmdH *omd, const OpMdDrawReq *request, const ModelRenderScratch *scratch, int packed)
+static inline Vu0Vec opMdPointLightVertex(const OpMdDrawReq *request, const Vu0Vec *axes, Vu0Vec point, Vu0Vec normal,
+                                          Vu0Vec *outPos, Vu0Vec *outNormal)
 {
     const Vu0Vec *projection = &vu0_regs.vf[16], *colors = &vu0_regs.vf[20];
     const Vu0Vec *positions = &vu0_regs.vf[24], *local = &vu0_regs.vf[28];
+    float baseLevel = request->baseLevel * LIGHT_LEVEL_UNIT, lightLevel = request->lightLevel * LIGHT_LEVEL_UNIT;
+    Vu0Vec directions[4], world, projected;
+    float inverseW;
+    int channel;
+
+    vu0m_apply(&world, local, &point);
+    opMdPointLightRows(directions, positions, axes, world);
+    vu0m_apply(&projected, projection, &point);
+    inverseW = vu0m_div(1.0f, projected.f[3]);
+    projected = vu0m_scalev(projected, inverseW, 3);
+    projected.f[3] = inverseW;
+    vu0m_store(outPos, projected);
+    normal = vu0m_scalev(opMdShade(colors, directions, normal), lightLevel, 4);
+    for (channel = 0; channel < 4; channel++) {
+        normal.f[channel] += baseLevel;
+    }
+    vu0m_store(outNormal, normal);
+    return world;
+}
+
+static inline void opMdPointLight(const OmdH *omd, const OpMdDrawReq *request, const ModelRenderScratch *scratch, int packed)
+{
+    const Vu0Vec *local = &vu0_regs.vf[28];
     const u8 *points = (const u8 *)EE_GET(struct T6_LtPt *,request->geometry.points), *normals = EE_GET(void *, request->geometry.normals);
     Vu0Vec *vertexRows = (Vu0Vec *)EE_GET(u8 *,scratch->vertices), *normalRows = (Vu0Vec *)EE_GET(u8 *,scratch->normals);
     Vu0Vec axes[3];
-    float baseLevel = request->baseLevel * LIGHT_LEVEL_UNIT, lightLevel = request->lightLevel * LIGHT_LEVEL_UNIT;
-    int i, channel;
+    int i;
 
     opMdLoadAxes(axes, local);
     for (i = 0; i < (u16)omd->vc; i++) {
-        Vu0Vec directions[4], point, projected, normal;
-        float inverseW;
+        Vu0Vec point, normal;
 
         if (packed) {
             point = opMdPackedVector((const s16 *)points + i * 3, 0);
@@ -194,18 +216,7 @@ static inline void opMdPointLight(const OmdH *omd, const OpMdDrawReq *request, c
             point = vu0m_load((const Vu0Vec *)points + i);
             normal = vu0m_load((const Vu0Vec *)normals + i);
         }
-        vu0m_apply(&projected, local, &point);
-        opMdPointLightRows(directions, positions, axes, projected);
-        vu0m_apply(&projected, projection, &point);
-        inverseW = vu0m_div(1.0f, projected.f[3]);
-        projected = vu0m_scalev(projected, inverseW, 3);
-        projected.f[3] = inverseW;
-        vu0m_store(&vertexRows[i], projected);
-        normal = vu0m_scalev(opMdShade(colors, directions, normal), lightLevel, 4);
-        for (channel = 0; channel < 4; channel++) {
-            normal.f[channel] += baseLevel;
-        }
-        vu0m_store(&normalRows[i], normal);
+        opMdPointLightVertex(request, axes, point, normal, &vertexRows[i], &normalRows[i]);
     }
 }
 #define OP_MD_POINT_LIGHT_S16(omd, request, scratch) opMdPointLight(omd, request, scratch, 1)

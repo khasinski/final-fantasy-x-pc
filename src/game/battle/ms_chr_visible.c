@@ -67,13 +67,16 @@ float MsGetChrGround(int arg) {
     return 0.0f;
 }
 
+#ifdef FFX_BTL_LEGACY
+int MsGetChrEventFlag(int a) {
+#else
 int MsGetChrEventFlag(int a, int b) {
+#endif
     int r = 0;
     u8 id = a;
     if (MsBtlChrNumCheck(id) != 0) {
         BtlChr *c = MsGetChr(id);
 #ifdef FFX_BTL_LEGACY
-        (void)b;
         r = c->eventChr;
 #else
         u16 v;

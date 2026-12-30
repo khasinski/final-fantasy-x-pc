@@ -403,17 +403,29 @@ void SqsSpuMemorySortSwitch(int on)
 
 void SqsSetSeAllTrackAlloc(int on)
 {
+#ifndef FFX_TARGET_JP
     SqsIopCommandAppend(SQS_CMD_SET_SE_ALL_TRACK_ALLOC, on, 0, 0, 0, 0, 0, 0);
+#else
+    (void)on;
+#endif
 }
 
 void SqsSetReverbEnable(int on)
 {
+#ifndef FFX_TARGET_JP
     SqsIopCommandAppend(SQS_CMD_SET_REVERB_ENABLE, on, 0, 0, 0, 0, 0, 0);
+#else
+    (void)on;
+#endif
 }
 
 void SqsSetMusicKeyScaleSwitch(int on)
 {
+#ifndef FFX_TARGET_JP
     SqsIopCommandAppend(SQS_CMD_SET_MUSIC_KEY_SCALE_SWITCH, on, 0, 0, 0, 0, 0, 0);
+#else
+    (void)on;
+#endif
 }
 
 void SqsSoundMuteSet(int a, int b)
@@ -1458,13 +1470,19 @@ void SqsPrintSePlayInfo(void)
 
 void SqsSetCycleMode(int mode)
 {
+#ifndef FFX_TARGET_JP
     SqsIopCommandAppend(SQS_CMD_SET_CYCLE_MODE, mode, 0, 0, 0, 0, 0, 0);
+#else
+    (void)mode;
+#endif
 }
 
 void SqsSetStraightStreamAreaSize(int size)
 {
     g_SqsStraightStreamAreaSize = size;
+#ifndef FFX_TARGET_JP
     SqsIopCommandAppend(SQS_CMD_SET_STRAIGHT_STREAM_AREA_SIZE, size, 0, 0, 0, 0, 0, 0);
+#endif
 }
 
 int SqsInitIop(int pcFlag)

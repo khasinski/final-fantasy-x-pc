@@ -28,8 +28,12 @@ enum {
 /* Space behind a character with an edge and behind one with a shadow, and how far the italic font leans */
 enum { FONT_EDGE_GAP = 4, FONT_SHADOW_GAP = 2, FONT_ITALIC_LEAN = 5 };
 
+#ifndef g_TOTextItem
 extern TextItem g_TOTextItem; /* the character that is drawn next: place, colour, palette */
+#endif
+#ifndef g_TOGlyphInfo
 extern TOGlyphInfo g_TOGlyphInfo;
+#endif
 
 static inline void messageItemInit(TextItem *item, int x, int y, int r, int g, int b, int a, int fontMode, int clut)
 {

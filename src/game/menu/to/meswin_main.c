@@ -1125,6 +1125,34 @@ s32 TOGetFFXVideoMode(void)
 {
     return g_TOVideoMode;
 }
+#else
+void TOInitLanguage(void)
+{
+}
+
+#ifdef TOGetFFXLang
+#undef TOGetFFXLang
+s32 TOGetFFXLang(void)
+{
+    return FFXGetLang();
+}
+#define TOGetFFXLang FFXGetLang
+#else
+s32 TOGetFFXLang(void)
+{
+    return FFXGetLang();
+}
+#endif
+
+s32 TOGetFFXLangSwapFlag(void)
+{
+    return 0;
+}
+
+s32 TOGetFFXVideoMode(void)
+{
+    return 0;
+}
 #endif
 
 u8 *TOGetFontImageAdrs(int font)

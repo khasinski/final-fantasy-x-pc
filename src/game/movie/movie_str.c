@@ -1447,11 +1447,13 @@ void MovieViewer_Init(MovieStrWork *work, int w, int h, int dispMode)
     for (i = 7; i >= 0; i--) {
         g_MovieStrWork->stream.words[i] = 0;
     }
+#ifndef FFX_TARGET_JP
     if (FFXGetVideoMode() == 0) {
         g_MovieStrWork->pcmBytes = 0x6400;
     } else {
         g_MovieStrWork->pcmBytes = 0x7800;
     }
+#endif
 }
 
 void movieHardWareInit(void)

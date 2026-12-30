@@ -531,6 +531,7 @@ s32 MsSetMotion(s32 id, s32 motion, s32 trackMotion, s32 actionPending, s32 flag
         savedWaitMotion = chr->waitMotionFlag;
 #ifndef FFX_TARGET_JP
         chr->doubleAttackDistance = chr->nextDoubleAttackDistance;
+#endif
         chr->heightOn = 0;
         chr->waitMotionFlag = 0;
         chr->motionSignalCount = 0;
@@ -564,7 +565,6 @@ s32 MsSetMotion(s32 id, s32 motion, s32 trackMotion, s32 actionPending, s32 flag
                 MsAtelRequestAdd(BTL_SCRIPT_MONSTER, id, MOTION_TAG_MONSTER, motion);
                 MsAtelRequestAdd(BTL_SCRIPT_SCENE, 0, MOTION_TAG_COMMON, motion);
             }
-#endif
             status = MsAtelRequestExe(BTL_SCRIPT_SCENE, 0, id + MOTION_TAG_ACTOR_BASE, flags, caller, sameActor);
         }
         else
