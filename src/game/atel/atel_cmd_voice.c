@@ -207,6 +207,9 @@ s32 Native_00d6_VoiceStart_Result(Actor *a, AtelOpState *op, ScriptCtx *ctx)
 
     if (ffxCutsceneSkipActive) {
         SndStopStream();
+#ifndef __mips__
+        AtelCloseUnwaitedSubtitles();
+#endif
         return 0;
     }
     SndStartStream2(v, AtelGetVagStreamVolume());
@@ -228,6 +231,9 @@ int Native_00d9_SoundWait(void)
 
     if (ffxCutsceneSkipActive) {
         SndStopStream();
+#ifndef __mips__
+        AtelCloseUnwaitedSubtitles();
+#endif
         return 1;
     }
     r = SndGetStreamState();

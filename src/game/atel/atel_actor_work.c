@@ -86,6 +86,28 @@ void AtelCloseMesWinWork(int id) {
     }
 }
 
+#ifndef __mips__
+/* Close open non-blocking message/subtitle windows (such as voice subtitles)
+ * without touching any window the script is waiting on or showing a choice in. */
+void AtelCloseUnwaitedSubtitles(void) {
+    int i;
+
+    for (i = 0; i < TO_MESSAGE_SLOTS; i++) {
+        AtelMessageWindow *window = AtelGetMesWinWork(i);
+
+        if ((u32)(window->status - TO_MSG_OPENING) < 2U) {
+            if (window->options != 0) {
+                continue;
+            }
+            if (window->flags & (ATEL_MSG_CHOICE | ATEL_MSG_WAIT | ATEL_MSG_WAIT_CHOICE | ATEL_MSG_INPUT)) {
+                continue;
+            }
+            AtelCloseMesWinWork(i);
+        }
+    }
+}
+#endif
+
 /* The choice bit gates both checks. Drop input modes with no entries
  * and clamp the two cursor positions to the last available entry. */
 int AtelSetUpMesWin(AtelMessageWindow *window, int flags) {

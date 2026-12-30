@@ -222,6 +222,48 @@ def test_soft_reset_with_cutscene_skip(ffx, disc, tmp):
     print("PASS: L1+R1+L2+R2+Start+Select triggers PS2 soft reset with --cutscene-skip enabled")
 
 
+def test_cutscene_skip_closes_subtitles(ffx, disc, tmp):
+    """Skipping a voiced cutscene (Besaid Beach arrival, 'Whoa-ho!') must not leave any
+    subtitle window stuck open after player regains control."""
+    card = tmp / "card_sub"
+    card.mkdir()
+    pad = tmp / "besaid_skip.pad"
+    pad.write_text(
+        "1400 4 START\n1570 4 DOWN\n1610 4 CROSS EVERY=60 UNTIL=2020\n"
+        "2250 30 START SELECT\n"
+    )
+    port = 19967
+    p = subprocess.Popen([
+        ffx, "--disc", disc, "--card", str(card), "--renderer", "null", "--sound", "null",
+        "--clock", "20260101120000", "--cutscene-skip", "--probe", "event:70", "--probe-at", "2050",
+        "--pad", str(pad), "--atel-debug", "--atel-debug-port", str(port), "--hang", "30"
+    ], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    s = connect_dbg(port)
+    for _ in range(200):
+        st = rpc(s, {"cmd": "status"})
+        if st.get("event_id") == 70:
+            break
+        time.sleep(0.05)
+    assert st.get("event_id") == 70, f"did not reach event 70 (got {st})"
+    rpc(s, {"cmd": "setvar", "bank": "save", "index": 0, "width": 2, "value": 120})
+    rpc(s, {"cmd": "jump", "event_id": 70})
+    for _ in range(300):
+        st = rpc(s, {"cmd": "status"})
+        if st.get("vsync", 0) >= 5600:
+            break
+        time.sleep(0.05)
+    assert st.get("vsync", 0) >= 5600, f"Besaid skip did not reach vsync 5600 (got {st})"
+    open_wins = st.get("open_message_windows", -1)
+    rpc(s, {"cmd": "stop_game"})
+    s.close()
+    _, err = p.communicate(timeout=20)
+    assert p.returncode == 0, f"Besaid skip failed (rc={p.returncode}):\n{err[-1000:]}"
+    assert "Whoa-ho!" in err, f"expected Besaid 'Whoa-ho!' subtitle during skip:\n{err[-1000:]}"
+    assert "cutscene skip: finished" in err, f"cutscene skip never finished:\n{err[-1000:]}"
+    assert open_wins == 0, f"leftover message window(s) still open after cutscene skip: {open_wins}"
+    print("PASS: cutscene skip closes voice subtitles (Besaid 'Whoa-ho!', open_message_windows=0)")
+
+
 def main():
     if len(sys.argv) < 2:
         print("usage: test_features_runtime.py <ffx_binary>", file=sys.stderr)
@@ -232,6 +274,7 @@ def main():
         tmp = Path(td)
         test_boot_preserves_autosave(ffx, disc, tmp)
         test_soft_reset_with_cutscene_skip(ffx, disc, tmp)
+        test_cutscene_skip_closes_subtitles(ffx, disc, tmp)
         test_load_save_quicksave_quickload_autosave(ffx, disc, tmp)
         test_new_game_cutscene_skip_and_autosave(ffx, disc, tmp)
 

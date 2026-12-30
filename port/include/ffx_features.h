@@ -88,6 +88,7 @@ void ffxHudToast(const char *text);
 void ffxCutsceneSkipToggle(void);
 void ffxCutsceneSkipStop(void);
 void ffxCutsceneSkipUpdate(int inBattle, int inMenu, int playerControlled);
+void AtelCloseUnwaitedSubtitles(void);
 void ffxAutosaveUpdate(int eventId, int mapId, int inBattle, int inMovie, int inMenu);
 void ffxQuickSaveRequest(void);
 void ffxQuickSaveUpdate(int eventId, int mapId, int inBattle, int inMovie, int inMenu);

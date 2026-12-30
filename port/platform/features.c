@@ -91,14 +91,18 @@ void ffxCutsceneSkipStop(void)
 
 void ffxCutsceneSkipUpdate(int inBattle, int inMenu, int playerControlled)
 {
+    static int s_WasActive = 0;
+
     if (!ffxFeatures.cutsceneSkip) {
         ffxCutsceneSkipActive = 0;
-        return;
-    }
-    if (ffxCutsceneSkipActive && (inBattle || inMenu || playerControlled)) {
+    } else if (ffxCutsceneSkipActive && (inBattle || inMenu || playerControlled)) {
         ffxCutsceneSkipActive = 0;
         ffxLog("cutscene skip: finished");
     }
+    if (s_WasActive && !ffxCutsceneSkipActive) {
+        AtelCloseUnwaitedSubtitles();
+    }
+    s_WasActive = ffxCutsceneSkipActive;
 }
 
 static int writeBackupSave(const char *filename, SaveData *save, int slot, char *finalPath, size_t finalSize)

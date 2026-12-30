@@ -9,6 +9,7 @@
 
 #include "game_libc.h"
 #include "ffx/globals.h"
+#include "ffx/menu_queue.h"
 #include "ffx/atel_expansion.h"
 #include "ffx/atel_actor_table.h"
 #include "ffx/atel_chr_cmd.h"
@@ -575,6 +576,13 @@ static void cmd_status(long id)
     int activeCtrls = 0;
     int totalWorkers = 0;
     int bpCount = 0;
+    int openMsgWindows = 0;
+    for (int i = 0; i < TO_MESSAGE_SLOTS; i++) {
+        const MessageWindowSet *mw = g_TOMessageWindows[i];
+        if (mw && mw->active && ((mw->window && mw->window->active) || (mw->message && mw->message->open))) {
+            openMsgWindows++;
+        }
+    }
     for (int c = 0; c < DBG_CTRL_COUNT; c++) {
         EvGameState *w = NULL;
         if (ctrl_is_active(c, &w)) {
@@ -595,7 +603,7 @@ static void cmd_status(long id)
                ",\"vsync\":%u,\"frame\":%u,\"event_id\":%d,\"map_id\":%d,"
                "\"story_progress\":%d,\"battle_status\":%d,\"movie_mode\":%d,\"menu_mode\":%d,"
                "\"paused\":%s,\"pause_reason\":\"%s\",\"trace\":%s,\"bp_count\":%d,"
-               "\"active_controllers\":%d,\"total_workers\":%d,"
+               "\"active_controllers\":%d,\"total_workers\":%d,\"open_message_windows\":%d,"
                "\"cur_ctrl\":%d,\"cur_worker\":%d,\"cur_pc\":%d,\"cur_op\":%d,\"cur_arg\":%d}",
                ffxVsyncCount, ffxFrameCount,
                save ? (int)save->location.eventId : -1,
@@ -604,7 +612,7 @@ static void cmd_status(long id)
                (int)MsBattleGetStatus(), g_MovieMode, g_TkMenuMainMode,
                s_paused ? "true" : "false", s_pauseReason,
                s_trace ? "true" : "false", bpCount,
-               activeCtrls, totalWorkers,
+               activeCtrls, totalWorkers, openMsgWindows,
                s_curCtrl, s_curWorker, s_curPc, s_curOp, s_curArg);
     send_line(sb.data);
     sb_free(&sb);
