@@ -1,7 +1,11 @@
 //! Final Fantasy X SaveFile (0x64F8 = 25,848 bytes) parser, editor, and serializer.
 //! Byte offsets are verified directly against `include/ffx/types_save.h` and `src/game/menu/tk/tk_save.c`.
 
+pub mod gear;
+pub mod grid;
 pub mod names;
+pub mod party;
+pub mod tables;
 pub mod text;
 
 pub use names::{ABILITIES, AREAS, EVENTS, ITEMS, KEY_ITEMS};
@@ -233,31 +237,6 @@ impl PartyMember {
     pub fn has_joined(&self) -> bool {
         (self.party_flags & 0x10) != 0
     }
-
-    /// The game computes a stat from its base, the Sphere Grid and the equipment each time a save is loaded, so a
-    /// new value has to go into the base. It cannot get lower than what the grid and the equipment add.
-    pub fn set_stat(&mut self, i: usize, value: u8) {
-        let base = self.base_stats[i] as i32 + value as i32 - self.stats[i] as i32;
-        let base = base.clamp(0, 255);
-        self.stats[i] = (self.stats[i] as i32 + base - self.base_stats[i] as i32).clamp(0, 255) as u8;
-        self.base_stats[i] = base as u8;
-    }
-
-    /// Sets the full HP and fills them up.
-    pub fn set_full_hp(&mut self, value: i32) {
-        let base = (self.base_hp + value - self.max_hp).max(0);
-        self.max_hp += base - self.base_hp;
-        self.base_hp = base;
-        self.hp = self.max_hp;
-    }
-
-    /// Sets the full MP and fills them up.
-    pub fn set_full_mp(&mut self, value: i32) {
-        let base = (self.base_mp + value - self.max_mp).max(0);
-        self.max_mp += base - self.base_mp;
-        self.base_mp = base;
-        self.mp = self.max_mp;
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -402,7 +381,7 @@ impl FfxSave {
     pub fn plausible(&self) -> bool {
         self.raw[0x1D] == 1
             && (0..=999_999_999).contains(&self.gil())
-            && (1..=99_999).contains(&self.party_member(0).max_hp)
+            && (1..=99_999).contains(&self.rd_i32(SAVE_SUMMARY_SIZE + OFF_PARTY_SLOTS + 0x24))
             && (self.location().area as usize) < AREAS.len()
     }
     pub fn slot(&self) -> u8 {
@@ -538,8 +517,8 @@ impl FfxSave {
         let base = SAVE_SUMMARY_SIZE + OFF_PARTY_SLOTS + id * PARTY_SLOT_STRIDE;
         let mut base_stats = [0u8; 8];
         base_stats.copy_from_slice(&self.raw[base + 0x0C..base + 0x14]);
-        let mut stats = [0u8; 8];
-        stats.copy_from_slice(&self.raw[base + 0x2F..base + 0x37]);
+        // What the game will compute, which is not always what is written there.
+        let v = self.values(id);
         PartyMember {
             id,
             name: CHARACTER_NAMES.get(id).copied().unwrap_or("Unknown").to_string(),
@@ -550,12 +529,12 @@ impl FfxSave {
             next_ap: self.rd_i32(base + 0x18),
             hp: self.rd_i32(base + 0x1C),
             mp: self.rd_i32(base + 0x20),
-            max_hp: self.rd_i32(base + 0x24),
-            max_mp: self.rd_i32(base + 0x28),
+            max_hp: v.hp,
+            max_mp: v.mp,
             party_flags: self.raw[base + 0x2C],
             weapon_slot: self.raw[base + 0x2D],
             armor_slot: self.raw[base + 0x2E],
-            stats,
+            stats: v.stats.map(|s| s as u8),
             overdrive_mode: self.raw[base + 0x38],
             overdrive: self.raw[base + 0x39],
             overdrive_max: self.raw[base + 0x3A],
@@ -568,6 +547,7 @@ impl FfxSave {
         }
     }
 
+    /// Full HP, full MP and stats follow from the other values, see `grid.rs`.
     pub fn set_party_member(&mut self, m: &PartyMember) {
         if m.id >= PARTY_SLOT_COUNT {
             return;
@@ -580,12 +560,9 @@ impl FfxSave {
         self.wr_i32(base + 0x18, m.next_ap);
         self.wr_i32(base + 0x1C, m.hp);
         self.wr_i32(base + 0x20, m.mp);
-        self.wr_i32(base + 0x24, m.max_hp);
-        self.wr_i32(base + 0x28, m.max_mp);
         self.raw[base + 0x2C] = m.party_flags;
         self.raw[base + 0x2D] = m.weapon_slot;
         self.raw[base + 0x2E] = m.armor_slot;
-        self.raw[base + 0x2F..base + 0x37].copy_from_slice(&m.stats);
         self.raw[base + 0x38] = m.overdrive_mode;
         self.raw[base + 0x39] = m.overdrive;
         self.raw[base + 0x3A] = m.overdrive_max;
@@ -595,6 +572,7 @@ impl FfxSave {
         self.wr_i32(base + 0x54, m.kills);
         self.wr_i32(base + 0x58, m.knockouts);
         self.wr_i32(base + 0x88, m.learned_mode_mask);
+        self.refresh();
     }
 
     // --- Items ---
@@ -702,19 +680,17 @@ impl FfxSave {
     /// Full strength for one character.
     pub fn max_member(&mut self, id: usize) {
         let mut m = self.party_member(id);
-        m.hp = 9999;
-        m.max_hp = 9999;
-        m.base_hp = 9999;
-        m.mp = 999;
-        m.max_mp = 999;
-        m.base_mp = 999;
-        m.stats = [255; 8];
-        m.base_stats = [255; 8];
         m.sphere_levels = 99;
         m.overdrive_max = m.overdrive_max.max(100);
         m.overdrive = m.overdrive_max;
         m.learned_mode_mask = 0x1FFFF;
         self.set_party_member(&m);
+        for i in 0..8 {
+            self.set_stat(id, i, 255);
+        }
+        let (hp, mp) = self.limits(id);
+        self.set_full_hp(id, hp);
+        self.set_full_mp(id, mp);
     }
 
     /// 99 of each consumable (the first 64 items), without touching what else is carried.
@@ -809,6 +785,7 @@ impl FfxSave {
         for eq in &snap.equipment {
             self.set_equipment(eq);
         }
+        self.refresh();
         self.sync_summary_and_checksum();
     }
 }
@@ -947,17 +924,6 @@ mod tests {
         save.fill_all_items();
         assert!((0..112).all(|i| save.item_count(0x2000 + i) == 99));
         assert_eq!((0..ITEM_SLOT_COUNT).filter(|&s| save.item(s).count > 0).count(), 112);
-    }
-
-    #[test]
-    fn stats_keep_the_bonus_of_grid_and_equipment() {
-        let mut m = blank().party_member(0);
-        m.base_stats[0] = 15;
-        m.stats[0] = 40;
-        m.set_stat(0, 100);
-        assert_eq!((m.base_stats[0], m.stats[0]), (75, 100));
-        m.set_stat(0, 3);
-        assert_eq!((m.base_stats[0], m.stats[0]), (0, 25));
     }
 
     #[test]

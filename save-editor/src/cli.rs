@@ -69,6 +69,9 @@ pub enum Command {
         slot: Option<u8>,
         #[arg(long)]
         out: Option<PathBuf>,
+        /// Also bring the party up to what it is like at that point of the story
+        #[arg(long)]
+        party: bool,
     },
     /// List all built-in chapter warp presets
     Presets,
@@ -243,6 +246,7 @@ pub fn run_cli(cmd: Command) -> Result<()> {
             preset,
             slot,
             out,
+            party,
         } => {
             let p = find_preset(&preset).ok_or_else(|| {
                 anyhow!(
@@ -252,6 +256,9 @@ pub fn run_cli(cmd: Command) -> Result<()> {
             })?;
             let (mut save, region, src_slot, _) = load_save_from_source(&path, slot)?;
             save.apply_warp_preset(p);
+            if party {
+                save.party_for(p);
+            }
             save.sync_summary_and_checksum();
             let target = out.as_deref().unwrap_or(&path);
             save_back_to_source(target, region, src_slot, &mut save)?;

@@ -565,19 +565,16 @@ impl FfxSaveEditorApp {
             let mut changed = false;
             let mut hp = m.max_hp as i64;
             if rows.number("HP", "Hit points when healthy. Above 9,999 only with Break HP Limit.", &mut hp, Number::new(1..=99_999).max(9999)) {
-                m.set_full_hp(hp as i32);
-                changed = true;
+                save.set_full_hp(member, hp as i32);
             }
             let mut mp = m.max_mp as i64;
             if rows.number("MP", "Magic points when rested. Above 999 only with Break MP Limit.", &mut mp, Number::new(0..=9999).max(999)) {
-                m.set_full_mp(mp as i32);
-                changed = true;
+                save.set_full_mp(member, mp as i32);
             }
             for (i, (name, help)) in STATS.iter().enumerate() {
                 let mut v = m.stats[i] as i64;
                 if rows.number(name, help, &mut v, Number::new(0..=255).max(255)) {
-                    m.set_stat(i, v as u8);
-                    changed = true;
+                    save.set_stat(member, i, v as u8);
                 }
             }
             if member < 8 {
