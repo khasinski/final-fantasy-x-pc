@@ -23,7 +23,7 @@ static unsigned s_Writes, s_Empty, s_Dropped;
 static float s_Hann[OLA_WIN];
 static int s_HannReady;
 static s16 s_OlaIn[OLA_CAP * 2];
-static u32 s_OlaCount;
+static u32 s_OlaCount, s_OlaSkip;
 static float s_OlaAccum[OLA_HOP * 2];
 static int s_OlaActive;
 
@@ -42,7 +42,7 @@ static void olaInit(void)
 
 static void olaReset(void)
 {
-    s_OlaCount = 0;
+    s_OlaCount = s_OlaSkip = 0;
     memset(s_OlaAccum, 0, sizeof(s_OlaAccum));
     s_OlaActive = 0;
 }
@@ -68,6 +68,17 @@ static u32 olaProcess(const s16 *in, u32 inFrames, float rate, s16 *out, u32 max
         rate = 1.0f;
     } else if (rate > (float)MOST_SPEED) {
         rate = (float)MOST_SPEED;
+    }
+    /* A fast analysis hop can extend beyond this field's input. */
+    if (s_OlaSkip) {
+        u32 skip = inFrames < s_OlaSkip ? inFrames : s_OlaSkip;
+
+        s_OlaSkip -= skip;
+        if (skip == inFrames) {
+            return 0;
+        }
+        in += skip * 2;
+        inFrames -= skip;
     }
     if (inFrames > OLA_CAP - s_OlaCount) {
         /* Keep newest audio if caller pushes a huge burst */
@@ -99,6 +110,7 @@ static u32 olaProcess(const s16 *in, u32 inFrames, float rate, s16 *out, u32 max
         }
         outFrames += OLA_HOP;
         if (step >= s_OlaCount) {
+            s_OlaSkip = step - s_OlaCount;
             s_OlaCount = 0;
         } else {
             memmove(s_OlaIn, s_OlaIn + step * 2, (s_OlaCount - step) * 2 * sizeof(s16));
