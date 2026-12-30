@@ -683,10 +683,17 @@ static void title(const char *name)
 
 static void vsyncOnMain(void *arg)
 {
+    static Uint64 s_LastTurboPresent;
     const Shown *shown = arg;
+    int turbo = sdlFastForward() || sdlSpeed() > 100;
+    Uint64 now = SDL_GetTicksNS();
 
     title(shown->name);
-    present(shown);
+    /* During Tab fast-forward or >100% speed, present at most ~60 Hz so VSync never throttles turbo. */
+    if (!turbo || now - s_LastTurboPresent >= FIELD_NS_NTSC) {
+        present(shown);
+        s_LastTurboPresent = now;
+    }
     events();
     background();
     pace(shown);

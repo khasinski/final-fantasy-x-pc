@@ -370,9 +370,23 @@ void menuPaint(MenuImage *image, const Menu *m)
     stroke(&p, p.scrollX, 162, 34, HEIGHT - 162, s_Navy, s_Navy, 0, 0, 0);
     if (rows > MENU_VISIBLE) {
         float height = MENU_VISIBLE * ROW_STEP - 14, part = height / (float)rows;
+        float thumbH = part * MENU_VISIBLE;
+        float maxScroll = (float)(rows - MENU_VISIBLE);
+        float thumbY;
 
-        fill(&p, p.scrollX + 8, ROW_TOP, 18, height, (Color){ .05f, .05f, .10f });
-        fill(&p, p.scrollX + 8, ROW_TOP + part * (float)m->scroll, 18, part * MENU_VISIBLE, (Color){ .85f, .87f, .92f });
+        if (thumbH < 44.0f) {
+            thumbH = 44.0f;
+        }
+        thumbY = ROW_TOP + (height - thumbH) * ((float)m->scroll / maxScroll);
+        /* High-contrast scrollbar track & gold thumb so scrollable lists are immediately obvious */
+        stroke(&p, p.scrollX + 4, ROW_TOP - 2, 26, height + 4, (Color){ .34f, .44f, .64f }, (Color){ .04f, .05f, .10f }, 8, 0, 2);
+        stroke(&p, p.scrollX + 7, thumbY, 20, thumbH, s_White, s_Gold, 6, 0, 1);
+        if (m->scroll > 0) {
+            text(&p, p.scrollX + 17, ROW_TOP - 10, 18, "^", s_Gold, CENTRE, 0);
+        }
+        if (m->scroll < rows - MENU_VISIBLE) {
+            text(&p, p.scrollX + 17, ROW_TOP + height + 20, 18, "v", s_Gold, CENTRE, 0);
+        }
     }
     for (i = 0; i < MENU_VISIBLE && m->scroll + i < rows; i++) {
         row(&p, m, m->scroll + i, (float)(ROW_TOP + i * ROW_STEP));

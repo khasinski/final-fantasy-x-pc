@@ -30,7 +30,7 @@ void main()
     vec4 p4 = mvp * vec4(inPos, 1.0);
     float clipX = p4.x * vp.x - p4.w * vp.z;
     float clipY = p4.w * vp.w - p4.y * vp.y;
-    float clipZ = p4.z * fogTex.z;
+    float clipZ = (p4.w > 0.0) ? (floor(p4.z / p4.w) * fogTex.z * p4.w) : (p4.z * fogTex.z);
 
     gl_Position = vec4(clipX, clipY, clipZ, p4.w);
     outSTQ = vec3(inUV * texSize.xy, 1.0);
