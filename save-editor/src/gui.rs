@@ -481,6 +481,7 @@ impl FfxSaveEditorApp {
 
         let body = Rect::from_min_max(pos2(all.left(), bar.bottom() + 6.0), pos2(side.right() - 7.0, buttons - 10.0));
         let mut nav = std::mem::take(&mut self.navs[page]);
+        let help = nav.help.clone();
         nav.begin(keys);
         ui.allocate_new_ui(egui::UiBuilder::new().max_rect(body), |ui| {
             egui::ScrollArea::vertical().id_salt(("page", page)).auto_shrink(false).show(ui, |ui| {
@@ -501,7 +502,7 @@ impl FfxSaveEditorApp {
                 }
             });
         });
-        if self.navs[page].help != nav.help {
+        if help != nav.help {
             ui.ctx().request_repaint();
         }
         // Choosing a save starts all pages afresh.
