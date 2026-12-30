@@ -438,6 +438,11 @@ typedef struct SeqTrack {
     s8 detune;      /* fine detune in 1/16 semitones (opcode 0x58/0x59) */
     s16 pitchBend;  /* -8192..+8191 */
     u8 bendRange;
+    s32 pitchSlide;     /* current pitch slide offset in Q12 semitones */
+    s32 pitchSlideStep; /* per-tick delta in Q12 semitones */
+    int pitchSlideCnt;  /* remaining active slide ticks */
+    int pitchSlideDur;  /* armed duration from opcode 0x2C */
+    s8 pitchSlideSemi;  /* armed semitone delta from opcode 0x2C */
     u32 adsrMask;   /* bits set where ADSR fields were overridden by 0x31..0x38 */
     u32 adsrVal;    /* override values for masked bits */
     int core;       /* 0 for BGM, 1 for SE */
@@ -535,12 +540,13 @@ static u32 readVlq(const u8 **pp, const u8 *end)
     return v;
 }
 
-static u16 calcSpuPitch(int note, s32 pitchOff, int transpose, int detune, s16 bend, u8 bendRange)
+static u16 calcSpuPitch(int note, s32 pitchOff, int transpose, int detune, s16 bend, u8 bendRange, s32 pitchSlide)
 {
     /* pitchOff is a signed Q8.24 semitone offset relative to MIDI note 60 (C4). */
     double semi = (double)(note - 60) + (double)transpose + ((double)detune / 16.0) +
                   ((double)pitchOff / 16777216.0) +
-                  ((double)bend / 8192.0) * (double)(bendRange ? bendRange : 2);
+                  ((double)bend / 8192.0) * (double)(bendRange ? bendRange : 2) +
+                  ((double)pitchSlide / 4096.0);
     double p = 4096.0 * pow(2.0, semi / 12.0);
 
     if (p < 1.0) p = 1.0;
@@ -611,6 +617,20 @@ static void updateTrackVoicesVol(SeqTrack *t, int masterVol, int muted)
     }
 }
 
+static void updateTrackVoicesPitch(SeqTrack *t)
+{
+    int core = t->core;
+
+    for (int v = 0; v < 24; v++) {
+        VoiceAlloc *va = &s_VoicePool[core][v];
+        if (va->owner == t && !va->released) {
+            u16 p = calcSpuPitch(va->note, va->pitchOff, t->transpose, t->detune,
+                                 t->pitchBend, t->bendRange, t->pitchSlide);
+            spuSetVoiceReg(core, v, 2, p);
+        }
+    }
+}
+
 static void trackNoteOn(SeqTrack *t, int masterVol, int muted)
 {
     NativeTone tone;
@@ -622,11 +642,21 @@ static void trackNoteOn(SeqTrack *t, int masterVol, int muted)
     if (!t->bank || !getTone(t->bank, t->prog, t->lastNote, t->lastVel, &tone)) {
         return;
     }
+    t->pitchSlide = 0;
+    if (t->pitchSlideDur > 0) {
+        t->pitchSlideCnt = t->pitchSlideDur;
+        t->pitchSlideStep = ((s32)t->pitchSlideSemi << 12) / t->pitchSlideDur;
+        t->pitchSlideDur = 0;
+    } else {
+        t->pitchSlideCnt = 0;
+        t->pitchSlideStep = 0;
+    }
     if (t->legato) {
         for (int i = 0; i < 24; i++) {
             VoiceAlloc *ea = &s_VoicePool[t->core][i];
             if (ea->owner == t && !ea->released) {
-                u16 p = calcSpuPitch(t->lastNote, ea->pitchOff, t->transpose, t->detune, t->pitchBend, t->bendRange);
+                u16 p = calcSpuPitch(t->lastNote, ea->pitchOff, t->transpose, t->detune,
+                                     t->pitchBend, t->bendRange, t->pitchSlide);
                 ea->note = t->lastNote;
                 spuSetVoiceReg(t->core, i, 2, p);
                 return;
@@ -645,7 +675,8 @@ static void trackNoteOn(SeqTrack *t, int masterVol, int muted)
     va->age = ++s_VoiceAgeCounter;
     va->startTick = s_TickClock;
 
-    pitch = calcSpuPitch(t->lastNote, tone.pitchOff, t->transpose, t->detune, t->pitchBend, t->bendRange);
+    pitch = calcSpuPitch(t->lastNote, tone.pitchOff, t->transpose, t->detune,
+                         t->pitchBend, t->bendRange, t->pitchSlide);
     adsr = (tone.adsr & ~t->adsrMask) | (t->adsrVal & t->adsrMask);
     t->lastToneVol = tone.vol;
     {
@@ -841,7 +872,7 @@ static void execOpcode(BgmSeq *seq, SeqTrack *t, int masterVol, int muted)
         break;
     case 0x0A: case 0x0D: case 0x3C: case 0x3D: case 0x3E: case 0x3F:
     case 0x42: case 0x44: case 0x46: case 0x4A: case 0x4C: case 0x4E: case 0x52: case 0x54: case 0x56:
-    case 0x5A: case 0x5B: case 0x6C: case 0x70: case 0x71: case 0x79:
+    case 0x6C: case 0x70: case 0x71: case 0x79:
         if (t->ptr < t->end) t->ptr++;
         break;
     case 0x0B: case 0x0C: case 0x39: case 0x47: case 0x4F: case 0x62: case 0x78:
@@ -974,7 +1005,16 @@ static void execOpcode(BgmSeq *seq, SeqTrack *t, int masterVol, int muted)
     case 0x28: /* Portamento time */
         (void)readVlq(&t->ptr, t->end);
         break;
-    case 0x2C: /* Gate/detune */
+    case 0x2C: /* Pitch slide (duration VLQ, semitones s8) */
+        {
+            u32 dur = readVlq(&t->ptr, t->end);
+            if (t->ptr < t->end) {
+                s8 semi = (s8)*t->ptr++;
+                t->pitchSlideDur = (int)dur;
+                t->pitchSlideSemi = semi;
+            }
+        }
+        break;
     case 0x43: case 0x45: case 0x4B: case 0x4D: case 0x53: case 0x55: /* LFO slides */
         (void)readVlq(&t->ptr, t->end);
         if (t->ptr < t->end) t->ptr++;
@@ -984,16 +1024,35 @@ static void execOpcode(BgmSeq *seq, SeqTrack *t, int masterVol, int muted)
         else t->ptr = t->end;
         break;
     case 0x58: /* Fine detune set */
-        if (t->ptr < t->end) t->detune = (s8)*t->ptr++;
+        if (t->ptr < t->end) {
+            t->detune = (s8)*t->ptr++;
+            updateTrackVoicesPitch(t);
+        }
         break;
     case 0x59: /* Fine detune add */
-        if (t->ptr < t->end) t->detune = (s8)(t->detune + (s8)*t->ptr++);
+        if (t->ptr < t->end) {
+            t->detune = (s8)(t->detune + (s8)*t->ptr++);
+            updateTrackVoicesPitch(t);
+        }
+        break;
+    case 0x5A: /* Transpose set */
+        if (t->ptr < t->end) {
+            t->transpose = (s8)*t->ptr++;
+            updateTrackVoicesPitch(t);
+        }
+        break;
+    case 0x5B: /* Transpose add */
+        if (t->ptr < t->end) {
+            t->transpose = (s8)(t->transpose + (s8)*t->ptr++);
+            updateTrackVoicesPitch(t);
+        }
         break;
     case 0x5C: /* Pitch bend */
         if (t->ptr + 2 <= t->end) {
             int v = (t->ptr[0] + (t->ptr[1] << 7)) - 8192;
             t->ptr += 2;
             t->pitchBend = (s16)v;
+            updateTrackVoicesPitch(t);
         }
         break;
     case 0x5D: /* Pitch bend range */
@@ -1017,6 +1076,11 @@ static void tickTrack(BgmSeq *seq, SeqTrack *t, int masterVol, int muted, int vo
     if (t->panCnt > 0) { t->pan += t->panStep; t->panCnt--; dirty = 1; }
     if (dirty) {
         updateTrackVoicesVol(t, masterVol, muted);
+    }
+    if (t->pitchSlideCnt > 0) {
+        t->pitchSlide += t->pitchSlideStep;
+        t->pitchSlideCnt--;
+        updateTrackVoicesPitch(t);
     }
     t->waitCnt--;
     while (t->active && t->ptr && t->waitCnt <= 0 && guard++ < 64) {
