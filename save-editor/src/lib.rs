@@ -1,9 +1,12 @@
 pub mod card_dir;
 pub mod cli;
 pub mod ffx_hd;
+pub mod grid_view;
 pub mod gui;
 pub mod mc_ps2;
 pub mod save;
+pub mod words;
 pub mod library;
 pub mod look;
+pub mod pad;
 pub mod psu;

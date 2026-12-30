@@ -2,11 +2,11 @@
 //!
 //!     cargo run --release --example drive -- SCRIPT FOLDER [SAVE]
 //!
-//! One step per line: `key Tab`, `key Shift+ArrowUp`, `key Cmd+S`, `click X Y`, `move X Y`, `text WORDS`, `wait N` (frames) and `shot NAME`
+//! One step per line: `key Tab`, `key Shift+ArrowUp`, `key Cmd+S`, `click X Y`, `move X Y`, `text WORDS`, `language CODE`, `wait N` (frames) and `shot NAME`
 //! (NAME.ppm). `close` asks the window to close as a person would. Set FFX_SAVE_EDITOR_DATA to keep recent files and backups apart.
 
 use eframe::egui::{self, Event, Key, Modifiers, PointerButton};
-use ffx_save_editor::{gui::FfxSaveEditorApp, look};
+use ffx_save_editor::{gui::FfxSaveEditorApp, look, words};
 use std::{collections::VecDeque, path::PathBuf};
 
 struct Driver {
@@ -38,6 +38,9 @@ impl eframe::App for Driver {
             return;
         }
         let Some(step) = self.steps.pop_front() else {
+            for sentence in words::missing() {
+                println!("no translation: {sentence}");
+            }
             std::process::exit(0);
         };
         self.rest = 4;
@@ -72,6 +75,7 @@ impl eframe::App for Driver {
                     });
                 }
             }
+            "language" => words::set_language(words::from_code(with).unwrap()),
             "text" => raw.events.push(Event::Text(with.into())),
             "wait" => self.rest = with.parse().unwrap(),
             "close" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),

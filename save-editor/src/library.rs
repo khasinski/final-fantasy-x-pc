@@ -5,6 +5,8 @@ use crate::card_dir::{list_card_dir_saves, read_card_dir_save, write_card_dir_sa
 use crate::ffx_hd::{read_hd_or_raw_save, write_hd_save, write_raw_save};
 use crate::mc_ps2::Ps2MemCard;
 use crate::psu;
+use crate::words::{self, say, tr};
+use crate::save::grid::GRID_PEOPLE;
 use crate::save::{
     area_name, format_play_time, item_name, FfxSave, SaveRegion, CHARACTER_NAMES, EQUIPMENT_COUNT, ITEMS, ITEM_BASE,
     KEY_ITEMS, PARTY_SLOT_COUNT,
@@ -105,12 +107,9 @@ impl Slot {
 
     /// One line that tells saves apart.
     pub fn summary(&self) -> String {
-        format!(
-            "{}  -  {}  -  {} gil",
-            area_name(self.save.location().area),
-            format_play_time(self.save.play_seconds()),
-            thousands(self.save.gil() as i64)
-        )
+        let s = &self.save;
+        let place = tr(area_name(s.location().area));
+        say("{}  -  {}  -  {} gil", &[&place, &format_play_time(s.play_seconds()), &thousands(s.gil() as i64)])
     }
 
     /// What differs from the file, in words.
@@ -120,7 +119,7 @@ impl Slot {
         let mut out = Vec::new();
         let mut line = |what: &str, a: String, b: String| {
             if a != b {
-                out.push(format!("{what}: {a} -> {b}"));
+                out.push(format!("{}: {a} -> {b}", tr(what)));
             }
         };
         line("Name", was.tidus_name(), now.tidus_name());
@@ -128,7 +127,7 @@ impl Slot {
         line("Play time", format_play_time(was.play_seconds()), format_play_time(now.play_seconds()));
         let place = |s: &FfxSave| {
             let l = s.location();
-            format!("{} (event {})", area_name(l.area), l.event_id)
+            say("{} (event {})", &[&tr(area_name(l.area)), &l.event_id])
         };
         line("Place", place(&was), place(now));
         line("Story", was.story_progress().to_string(), now.story_progress().to_string());
@@ -137,26 +136,34 @@ impl Slot {
             let (a, b) = (was.party_member(id), now.party_member(id));
             line(&format!("{name}, HP"), a.max_hp.to_string(), b.max_hp.to_string());
             line(&format!("{name}, MP"), a.max_mp.to_string(), b.max_mp.to_string());
-            line(&format!("{name}, sphere levels"), a.sphere_levels.to_string(), b.sphere_levels.to_string());
+            line(&format!("{name}, {}", tr("sphere levels")), a.sphere_levels.to_string(), b.sphere_levels.to_string());
             let stats = |s: [u8; 8]| s.map(|v| v.to_string()).join(" ");
-            line(&format!("{name}, stats"), stats(a.stats), stats(b.stats));
+            line(&format!("{name}, {}", tr("stats")), stats(a.stats), stats(b.stats));
+        }
+        for id in 0..PARTY_SLOT_COUNT {
+            let inside = |s: &FfxSave| tr(if s.party_member(id).in_party() { "Yes" } else { "No" }).to_string();
+            line(&format!("{}, {}", CHARACTER_NAMES[id], tr("in the party")), inside(&was), inside(now));
+            if id < GRID_PEOPLE {
+                let nodes = |s: &FfxSave| s.activated(id).to_string();
+                line(&format!("{}, {}", CHARACTER_NAMES[id], tr("activated nodes")), nodes(&was), nodes(now));
+            }
         }
         for i in 0..ITEMS.len() as u16 {
             let id = ITEM_BASE + i;
             line(item_name(id), was.item_count(id).to_string(), now.item_count(id).to_string());
         }
         for (i, name) in KEY_ITEMS.iter().enumerate().filter(|(_, n)| !n.is_empty()) {
-            let have = |s: &FfxSave| if s.key_item(i) { "yes" } else { "no" }.to_string();
+            let have = |s: &FfxSave| tr(if s.key_item(i) { "Yes" } else { "No" }).to_string();
             line(name, have(&was), have(now));
         }
         let gear = (0..EQUIPMENT_COUNT)
             .filter(|&i| format!("{:?}", was.equipment(i)) != format!("{:?}", now.equipment(i)))
             .count();
         if gear > 0 {
-            out.push(format!("Equipment: {gear} changed"));
+            out.push(say("Equipment: {} changed", &[&gear]));
         }
         if out.is_empty() && self.changed() {
-            out.push("Advanced values".into());
+            out.push(tr("Advanced values").into());
         }
         out
     }
@@ -432,6 +439,19 @@ pub fn add_recent(path: &Path) {
     write_recent(&list);
 }
 
+/// The language chosen last, or that of the system
+pub fn load_language() {
+    let kept = own_dir().and_then(|d| fs::read_to_string(d.join("language.txt")).ok());
+    let code = kept.or_else(sys_locale::get_locale).unwrap_or_default();
+    words::set_language(words::from_code(&code).unwrap_or(0));
+}
+
+pub fn keep_language() {
+    if let Some(dir) = own_dir() {
+        let _ = fs::create_dir_all(&dir).and_then(|_| fs::write(dir.join("language.txt"), words::code()));
+    }
+}
+
 pub fn forget_recent(path: &Path) {
     let mut list = recent();
     list.retain(|p| p != path);
@@ -511,12 +531,11 @@ pub fn restore(b: &Backup) -> Result<()> {
 
 pub fn ago(time: u64) -> String {
     let minutes = now().saturating_sub(time) / 60_000;
-    let plural = |n: u64, unit: &str| format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" });
     match minutes {
-        0 => "just now".into(),
-        1..=59 => plural(minutes, "minute"),
-        60..=1439 => plural(minutes / 60, "hour"),
-        _ => plural(minutes / 1440, "day"),
+        0 => tr("just now").into(),
+        1..=59 => say("{} min ago", &[&minutes]),
+        60..=1439 => say("{} h ago", &[&(minutes / 60)]),
+        _ => say("{} days ago", &[&(minutes / 1440)]),
     }
 }
 
@@ -610,6 +629,6 @@ mod tests {
         assert_eq!(thousands(1234567), "1,234,567");
         assert_eq!(thousands(-100), "-100");
         assert_eq!(ago(now()), "just now");
-        assert_eq!(ago(now() - 3 * 3_600_000), "3 hours ago");
+        assert_eq!(ago(now() - 3 * 3_600_000), "3 h ago");
     }
 }

@@ -8,7 +8,11 @@ Cross-format Final Fantasy X Save Editor written in Rust (`eframe` / `egui` + `r
 
 Uses the exact FFX CRC-16/CCITT checksum algorithm (`TkCalcCrc16` from `src/game/menu/tk/tk_hdd.c`).
 
+The releases contain it next to the game, and the Escape menu of the game opens it (*Disc & Saves*, *Save editor*).
+
 ## Build
+
+Linux needs `libudev-dev` and `pkg-config`.
 
 ```bash
 cd save-editor
@@ -23,10 +27,15 @@ cargo build --release
 ```
 
 The window looks and works like the Escape menu of the port: arrows select and change (with Shift by ten), Tab turns the
-page, Enter confirms. Files can be dropped on it. The black line at the top explains the chosen row.
+page, Enter confirms. A controller works as in the game: Cross confirms, Circle goes back, L1 and R1 turn the page, Start
+saves. The language is under *Saves*: English or Polish, at first that of the system. Files can be dropped on it. The black line at the top explains the chosen row.
 
 - **Saves, Story, Party, Items, Equipment, Collection, Copy to...** hold what most people need. The rows named *More...*
   open the rest: story counter, exact location, base values, overdrive modes, flags, raw inventory slots.
+- *Story, Place* travels to a station of the story, on request with the party of that point: whoever has joined by then comes
+  along, about as strong as usual. Nobody is removed or gets weaker.
+- *Party, Sphere Grid* shows the grid. Arrows walk along it; nodes can be activated, given up and changed.
+- *Equipment* adds, changes, puts on and throws away weapons and armour. Their names follow from the abilities, as in the game.
 - Nothing is written before *Save*. Undo goes back step by step, and *see changes* lists what will be written.
 - Every file is copied before it is written. *Saves, Backups* puts any of the last 40 versions back.
 - If the game has saved in the meantime, the editor asks before it overwrites.
@@ -39,6 +48,10 @@ page, Enter confirms. Files can be dropped on it. The black line at the top expl
 - After loading, the game goes on at the event in `resume` (0xB8) and the snapshot (0xC0). A change of the location alone
   has no effect; `FfxSave::go_to` sets all three.
 - The game computes stats from the base values, the Sphere Grid and the equipment when it loads a save.
+  `src/save/grid.rs`, `gear.rs` and `party.rs` compute the same, so the window shows what the game will show.
+- A save that the editor adds to a `.ps2` card has no icon until the game saves over it. The game does not mind; the browser of
+  the console may show it as damaged.
+- The strings of the window are English in the code; `src/words/` translates them. A test finds missing ones.
 - `src/save/names.rs` has the names of the game's tables and the map and place of each event, read from the running port
   with the PAL disc.
 

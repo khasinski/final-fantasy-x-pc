@@ -2,13 +2,19 @@
 //! the rows named "More...". Nothing reaches the disk before Save, and every file is copied before it is written.
 
 use crate::ffx_hd::write_hd_save;
+use crate::grid_view::{GridView, Wish};
 use crate::library::{self, Backup, Card, CardKind, ChangedOnDisk, Slot};
 use crate::look::{self, Keys, Nav, Number, Rows, U};
+use crate::pad::Pad;
+use crate::save::gear::UNEQUIPPED;
+use crate::save::grid::{is_lock, kind_name, GRID_PEOPLE};
+use crate::save::tables::NODE_KINDS;
 use crate::save::{
     ability_name, area_name, format_play_time, item_name, FfxSave, SaveRegion, SaveSnapshotJson, ABILITIES,
     ABILITY_BASE, CHAPTER_PRESETS, CHARACTER_NAMES, EQUIPMENT_COUNT, EVENTS, ITEMS, ITEM_BASE, ITEM_SLOT_COUNT,
     KEY_ITEMS, OVERDRIVE_MODES, SLOT_EMPTY,
 };
+use crate::words::{self, say, tr, LANGUAGES};
 use anyhow::Result;
 use eframe::egui::{self, pos2, vec2, Align2, Rect, Ui};
 use std::path::{Path, PathBuf};
@@ -52,6 +58,9 @@ enum Over {
     RawItems,
     Gear(usize),
     Ability(usize, usize),
+    NewGear,
+    Grid,
+    NodeKind(usize),
     Changes,
     Backups,
     Quit,
@@ -78,16 +87,24 @@ pub struct FfxSaveEditorApp {
     navs: [Nav; PAGES.len()],
     over: Vec<Over>,
     over_nav: Nav,
+    /// Where the cursor was in the windows under the top one
+    below: Vec<Nav>,
     /// Result of the last action
     message: String,
     search: String,
     all_places: bool,
+    /// Travel also brings the party up to that point of the story
+    with_party: bool,
     only_owned: bool,
     member: usize,
     region: Option<usize>,
     was_focused: bool,
     fresh_over: bool,
     pressed: Keys,
+    pad: Option<Pad>,
+    grid: GridView,
+    /// Button of a window that Enter presses
+    button: usize,
     quit: bool,
 }
 
@@ -100,21 +117,31 @@ impl FfxSaveEditorApp {
             navs: Default::default(),
             over: Vec::new(),
             over_nav: Nav::default(),
+            below: Vec::new(),
             message: String::new(),
             search: String::new(),
             all_places: false,
+            with_party: true,
             only_owned: false,
             member: 0,
             region: None,
             was_focused: true,
             fresh_over: false,
             pressed: Keys::default(),
+            pad: None,
+            grid: GridView::default(),
+            button: 0,
             quit: false,
         };
         if let Some(path) = initial {
             app.open(&path);
         }
         app
+    }
+
+    pub fn with_pad(mut self, ctx: &egui::Context) -> Self {
+        self.pad = Some(Pad::new(ctx.clone()));
+        self
     }
 
     /// Adds a file or folder to the list and chooses its save if there is just one.
@@ -133,14 +160,14 @@ impl FfxSaveEditorApp {
         };
         let card = &self.cards[at];
         if let Some(problem) = &card.problem {
-            self.message = format!("{}: {problem}", card.title);
+            self.message = format!("{}: {}", tr(&card.title), tr(problem));
             return;
         }
         library::add_recent(&card.path);
         self.message = match card.slots.len() {
-            0 => format!("{} has no Final Fantasy X saves.", card.title),
-            1 => format!("Opened {}.", card.title),
-            n => format!("Opened {} with {n} saves.", card.title),
+            0 => say("{} has no Final Fantasy X saves.", &[&card.title]),
+            1 => say("Opened {}.", &[&card.title]),
+            n => say("Opened {} with {} saves.", &[&card.title, &n]),
         };
         if card.slots.len() == 1 {
             self.choose(at, 0);
@@ -203,23 +230,34 @@ impl FfxSaveEditorApp {
                         return false;
                     }
                     Err(e) => {
-                        self.message = format!("Not saved: {e:#}");
+                        self.message = say("Not saved: {}", &[&tr(&format!("{e:#}"))]);
                         return false;
                     }
                 }
             }
         }
         if done > 0 {
-            self.message = "Saved. The version before it is under Saves, Backups.".into();
+            self.message = tr("Saved. The version before it is under Saves, Backups.").into();
         }
         true
     }
 
     fn show(&mut self, over: Over) {
+        let nav = std::mem::take(&mut self.over_nav);
+        if self.over.is_empty() {
+            self.below.clear();
+        } else {
+            self.below.push(nav);
+        }
         self.over.push(over);
-        self.over_nav = Nav::default();
         self.search.clear();
         self.fresh_over = true;
+        // Dialogs start on what they are about; the others have nothing to press but Close.
+        self.button = match self.over.last() {
+            Some(Over::Quit | Over::Conflict(..) | Over::Changes) => 2,
+            Some(Over::Leave(_)) => 1,
+            _ => 0,
+        };
     }
 
     fn act(&mut self, then: Then) {
@@ -227,9 +265,15 @@ impl FfxSaveEditorApp {
             Then::Nothing => {}
             Then::Close => {
                 self.over.pop();
-                self.over_nav = Nav::default();
+                self.over_nav = self.below.pop().unwrap_or_default();
+                self.over_nav.scroll = true;
             }
-            Then::Open(over) => self.show(over),
+            Then::Open(over) => {
+                if over == Over::Grid {
+                    self.grid = GridView::open(self.member);
+                }
+                self.show(over);
+            }
             Then::Say(s) => self.message = s,
             Then::Save { force } => {
                 let leaving = self.over.contains(&Over::Quit);
@@ -243,7 +287,7 @@ impl FfxSaveEditorApp {
                 self.cards[c] = Card::open(&path);
                 self.current = None;
                 self.page = 0;
-                self.message = "Read again from the disk.".into();
+                self.message = tr("Read again from the disk.").into();
             }
             Then::Forget(path) => {
                 self.over.clear();
@@ -262,9 +306,9 @@ impl FfxSaveEditorApp {
                             self.current = None;
                         }
                         self.page = 0;
-                        self.message = format!("The version from {} is back.", library::ago(b.time));
+                        self.message = say("Back to the version from: {}.", &[&library::ago(b.time)]);
                     }
-                    Err(e) => self.message = format!("Not restored: {e:#}"),
+                    Err(e) => self.message = say("Not restored: {}", &[&tr(&format!("{e:#}"))]),
                 }
             }
         }
@@ -300,7 +344,7 @@ impl FfxSaveEditorApp {
     }
 
     fn ask_file(&mut self) {
-        let dialog = rfd::FileDialog::new().set_title("A save or a memory card");
+        let dialog = rfd::FileDialog::new().set_title(tr("A save or a memory card"));
         if let Some(path) = dialog.pick_file() {
             self.open(&path);
         }
@@ -318,7 +362,17 @@ impl eframe::App for FfxSaveEditorApp {
             self.refresh();
         }
         self.was_focused = focused;
-        let keys = std::mem::take(&mut self.pressed);
+        let mut keys = std::mem::take(&mut self.pressed);
+        if let Some(pad) = &self.pad {
+            let pressed = pad.take(focused);
+            keys = keys.with(pressed.keys);
+            if pressed.save {
+                self.act(Then::Save { force: None });
+            }
+            if pressed.undo {
+                self.slot_mut().map(Slot::undo);
+            }
+        }
         self.keys(ctx, keys);
 
         let before = self.slot().map(|s| s.save.raw.clone());
@@ -363,10 +417,10 @@ impl FfxSaveEditorApp {
         look::stroke(&p, across(all.top(), 17.0), look::BAND, look::BAND, 0.0, 0.0, 0);
         let help = Rect::from_min_size(all.min + vec2(0.0, 11.0), vec2(all.width() - 72.0, 42.0));
         look::stroke(&p, help, look::BLACK, look::BLACK, 0.0, 110.0, 4);
-        look::text(&p, all.min + vec2(22.0, 10.0), Align2::LEFT_CENTER, 13.0, "HELP", look::TEAL, 80.0);
+        look::text(&p, all.min + vec2(22.0, 19.0), Align2::LEFT_CENTER, 12.0, "HELP", look::TEAL, 80.0);
         let nav = &self.navs[self.page];
         let line = if nav.help.is_empty() { PAGE_HELP[self.page] } else { &nav.help };
-        look::text(&p, all.min + vec2(52.0, 32.0), Align2::LEFT_CENTER, 19.0, line, look::WHITE, all.width() - 190.0);
+        look::text(&p, all.min + vec2(52.0, 36.0), Align2::LEFT_CENTER, 18.0, line, look::WHITE, all.width() - 190.0);
 
         let band = Rect::from_min_max(all.min + vec2(86.0, 62.0), pos2(all.right() - 40.0, all.top() + 99.0));
         let dark = egui::Color32::from_rgb(31, 31, 33);
@@ -380,7 +434,7 @@ impl FfxSaveEditorApp {
         look::stroke(&p, bar, look::NAVY, look::NAVY, 0.0, 0.0, 0);
         if let Some((slot, card)) = self.slot().zip(self.current.map(|(c, _)| &self.cards[c])) {
             let left = pos2(bar.left() + 22.0, bar.center().y);
-            let name = format!("{}, slot {}", card.title, slot.index as u32 + 1);
+            let name = say("{}, slot {}", &[&tr(&card.title), &(slot.index as u32 + 1)]);
             let w = look::text(&p, left, Align2::LEFT_CENTER, 15.0, &name, look::GOLD, bar.width() * 0.4);
             let at = left + vec2(w + 18.0, 0.0);
             look::text(&p, at, Align2::LEFT_CENTER, 15.0, &slot.summary(), look::WHITE, bar.width() * 0.5);
@@ -416,10 +470,10 @@ impl FfxSaveEditorApp {
         }
         let repair = self.slot().is_some_and(|s| s.broken);
         let (name, color) = match self.unsaved() {
-            0 if repair => ("Repair".to_string(), look::GOLD),
-            0 => ("Saved".to_string(), look::WHITE),
-            1 => ("Save".to_string(), look::GOLD),
-            n => (format!("Save {n} saves"), look::GOLD),
+            0 if repair => (tr("Repair").to_string(), look::GOLD),
+            0 => (tr("Saved").to_string(), look::WHITE),
+            1 => (tr("Save").to_string(), look::GOLD),
+            n => (say("Save {} saves", &[&n]), look::GOLD),
         };
         if look::button(ui, place(2.0), &name, color, self.unsaved() > 0 || repair, 2) {
             then = Then::Save { force: None };
@@ -471,10 +525,10 @@ impl FfxSaveEditorApp {
                 rows.line("No saves of Final Fantasy X", "", "Saves made here will appear by themselves.", false);
             }
             for (s, slot) in card.slots.iter().enumerate() {
-                let name = format!("{:>2}   {}", slot.index as u32 + 1, area_name(slot.save.location().area));
-                let state = if slot.broken { "damaged   " } else if slot.changed() { "not saved   " } else { "" };
+                let name = format!("{:>2}   {}", slot.index as u32 + 1, tr(area_name(slot.save.location().area)));
+                let state = tr(if slot.broken { "damaged" } else if slot.changed() { "not saved" } else { "" });
                 let gil = library::thousands(slot.save.gil() as i64);
-                let small = format!("{state}{}   {gil} gil", format_play_time(slot.save.play_seconds()));
+                let small = format!("{state}   {}   {gil} gil", format_play_time(slot.save.play_seconds()));
                 let help = if slot.broken {
                     "The checksum is wrong, so the game refuses this save. Open it and choose Repair."
                 } else {
@@ -499,6 +553,11 @@ impl FfxSaveEditorApp {
         }
         if rows.line("Backups...", "", "Every file is copied here before it is changed. Go back to any of them.", false) {
             then = Then::Open(Over::Backups);
+        }
+        let mut language = words::language();
+        if rows.choice("Language", "Names from the game stay as they are.", &mut language, &LANGUAGES) {
+            words::set_language(language);
+            library::keep_language();
         }
         if let Some((c, s)) = chosen {
             self.choose(c, s);
@@ -563,12 +622,29 @@ impl FfxSaveEditorApp {
         rows.ui.push_id(member, |ui| {
             let rows = &mut Rows { ui, nav: &mut *rows.nav };
             let mut changed = false;
+            let mut inside = m.in_party();
+            let help = if member < 8 { "Who is not in the party cannot fight." } else { "Whether Yuna can call this aeon." };
+            if rows.switch(if member < 8 { "In the party" } else { "Can be called" }, help, &mut inside, ON_OFF) {
+                save.set_in_party(member, inside);
+                if save.party_member(member).in_party() != inside {
+                    then = Then::Say(tr("Someone has to stay in the party.").into());
+                }
+            }
+            if member < GRID_PEOPLE {
+                let count = say("{} activated", &[&save.activated(member)]);
+                if rows.action("Sphere Grid", "The nodes that make this character stronger and teach abilities.", &count) {
+                    then = Then::Open(Over::Grid);
+                }
+            }
+            let (most_hp, most_mp) = save.limits(member);
             let mut hp = m.max_hp as i64;
-            if rows.number("HP", "Hit points when healthy. Above 9,999 only with Break HP Limit.", &mut hp, Number::new(1..=99_999).max(9999)) {
+            let limit = Number::new(1..=most_hp as i64).max(most_hp as i64);
+            if rows.number("HP", "Hit points when healthy. Above 9,999 only with Break HP Limit on the equipment.", &mut hp, limit) {
                 save.set_full_hp(member, hp as i32);
             }
             let mut mp = m.max_mp as i64;
-            if rows.number("MP", "Magic points when rested. Above 999 only with Break MP Limit.", &mut mp, Number::new(0..=9999).max(999)) {
+            let limit = Number::new(0..=most_mp as i64).max(most_mp as i64);
+            if rows.number("MP", "Magic points when rested. Above 999 only with Break MP Limit on the equipment.", &mut mp, limit) {
                 save.set_full_mp(member, mp as i32);
             }
             for (i, (name, help)) in STATS.iter().enumerate() {
@@ -596,15 +672,15 @@ impl FfxSaveEditorApp {
             rows.space();
             if rows.action("Heal everyone", "Full HP and MP for the whole party and all aeons.", "Now") {
                 save.heal_all();
-                then = Then::Say("Everyone is healthy.".into());
+                then = Then::Say(tr("Everyone is healthy.").into());
             }
             if rows.action("Full strength", "Every value of this character as high as it goes.", who) {
                 save.max_member(member);
-                then = Then::Say(format!("{who} is at full strength."));
+                then = Then::Say(say("{} is at full strength.", &[&who]));
             }
             if rows.action("Full strength for all", "The seven characters, and 99,999,999 gil.", "Whole party") {
                 save.max_party();
-                then = Then::Say("The whole party is at full strength.".into());
+                then = Then::Say(tr("The whole party is at full strength.").into());
             }
             if rows.action("More...", "Overdrive modes, AP, records and flags.", "Advanced") {
                 then = Then::Open(Over::Member);
@@ -641,11 +717,11 @@ impl FfxSaveEditorApp {
             rows.space();
             if rows.action("99 of each", "What is used in battle: potions, grenades, gems and so on.", "Battle items") {
                 save.fill_common_items();
-                then = Then::Say("99 of each battle item.".into());
+                then = Then::Say(tr("99 of each battle item.").into());
             }
             if rows.action("99 of everything", "All 112 items of the game, spheres included.", "All items") {
                 save.fill_all_items();
-                then = Then::Say("99 of all 112 items.".into());
+                then = Then::Say(tr("99 of all 112 items.").into());
             }
             if rows.action("More...", "The slots of the inventory as they are stored.", "Advanced") {
                 then = Then::Open(Over::RawItems);
@@ -659,6 +735,10 @@ impl FfxSaveEditorApp {
         let Some(slot) = self.slot() else {
             return then;
         };
+        if rows.action("New...", "Adds a weapon or armour with four free slots.", "Weapon or armour") {
+            then = Then::Open(Over::NewGear);
+        }
+        rows.space();
         let mut any = false;
         for i in 0..EQUIPMENT_COUNT {
             let e = slot.save.equipment(i);
@@ -668,12 +748,12 @@ impl FfxSaveEditorApp {
             }
             any = true;
             let owner = CHARACTER_NAMES[e.owner as usize];
-            let label = format!("{owner}, {}", if e.kind == 0 { "weapon" } else { "armour" });
+            let label = format!("{owner}, {}", e.title());
             let names: Vec<_> = e.abilities.iter().filter_map(|&a| ability_name(a)).collect();
-            let mut value = if names.is_empty() { "No abilities".to_string() } else { names.join(", ") };
+            let mut value = if names.is_empty() { tr("No abilities").to_string() } else { names.join(", ") };
             let free = (e.slots as usize).saturating_sub(names.len());
             if free > 0 {
-                value += &format!("   +{free} free");
+                value += &format!("   {}", say("+{} free", &[&free]));
             }
             let help = if e.equipped_by == e.owner { "Worn at the moment. Choose to change it." } else { "Choose to change it." };
             if rows.action(&label, help, &value) {
@@ -693,10 +773,10 @@ impl FfxSaveEditorApp {
         };
         let save = &mut slot.save;
         let mut mask = save.al_bhed_flags();
-        rows.heading("Al Bhed primers", &format!("{} of 26. Each one translates a letter.", mask.count_ones()));
+        rows.heading("Al Bhed primers", &say("{} of 26. Each one translates a letter.", &[&mask.count_ones()]));
         rows.tiles(26, 4, |rows, i, r| {
             let mut have = mask & (1 << i) != 0;
-            let name = format!("{}   letter {}", i + 1, (b'A' + i as u8) as char);
+            let name = say("{}   letter {}", &[&(i + 1), &((b'A' + i as u8) as char)]);
             if rows.tile_switch(r, &name, "Underlined primers have been found.", &mut have) {
                 mask ^= 1 << i;
                 save.set_al_bhed_flags(mask);
@@ -704,12 +784,12 @@ impl FfxSaveEditorApp {
         });
         if rows.action("All primers", "Understand every word of Al Bhed.", "Learn the language") {
             save.unlock_all_al_bhed();
-            then = Then::Say("All 26 primers found.".into());
+            then = Then::Say(tr("All 26 primers found.").into());
         }
         // The primers have their own bits among the key items.
         let keys: Vec<usize> = (0..KEY_ITEMS.len()).filter(|i| !(4..30).contains(i) && !KEY_ITEMS[*i].is_empty()).collect();
         let have = keys.iter().filter(|&&i| save.key_item(i)).count();
-        rows.heading("Key items", &format!("{have} of {}. The story may still expect to hand them out.", keys.len()));
+        rows.heading("Key items", &say("{} of {}. The story may still expect to hand them out.", &[&have, &keys.len()]));
         rows.tiles(keys.len(), 3, |rows, i, r| {
             let mut have = save.key_item(keys[i]);
             if rows.tile_switch(r, KEY_ITEMS[keys[i]], "Underlined key items are in the bag.", &mut have) {
@@ -756,8 +836,8 @@ impl FfxSaveEditorApp {
             if let Some(path) = rfd::FileDialog::new().set_file_name("ffx_001").save_file() {
                 let done = library::backup(&path).and_then(|_| write_hd_save(&path, &mut copy));
                 then = Then::Say(match done {
-                    Ok(()) => format!("Copied to {}.", path.display()),
-                    Err(e) => format!("Not copied: {e:#}"),
+                    Ok(()) => say("Copied to {}.", &[&path.display()]),
+                    Err(e) => say("Not copied: {}", &[&tr(&format!("{e:#}"))]),
                 });
             }
         }
@@ -768,8 +848,8 @@ impl FfxSaveEditorApp {
                     .map_err(anyhow::Error::from)
                     .and_then(|s| Ok(std::fs::write(&path, s)?));
                 then = Then::Say(match done {
-                    Ok(()) => format!("Written to {}.", path.display()),
-                    Err(e) => format!("Not written: {e:#}"),
+                    Ok(()) => say("Written to {}.", &[&path.display()]),
+                    Err(e) => say("Not written: {}", &[&tr(&format!("{e:#}"))]),
                 });
             }
         }
@@ -781,9 +861,9 @@ impl FfxSaveEditorApp {
                         let index = slot.save.slot();
                         slot.save.apply_snapshot_json(&values);
                         slot.save.set_slot(index);
-                        "The values are in this save now.".into()
+                        tr("The values are in this save now.").into()
                     }
-                    (Err(e), _) => format!("Not read: {e:#}"),
+                    (Err(e), _) => say("Not read: {}", &[&tr(&format!("{e:#}"))]),
                     _ => String::new(),
                 });
             }
@@ -796,12 +876,12 @@ impl FfxSaveEditorApp {
                 self.cards.len() - 1
             });
             if self.cards[c].changed() {
-                return Then::Say("Save first: this card has changes that are not saved.".into());
+                return Then::Say(tr("Save first: this card has changes that are not saved.").into());
             }
             let chosen = self.slot().map(|s| s.dir_name.clone());
             then = Then::Say(match self.cards[c].add_copy(&copy, region) {
-                Ok(i) => format!("Copied to {}, slot {}.", self.cards[c].title, i as u32 + 1),
-                Err(e) => format!("Not copied: {e:#}"),
+                Ok(i) => say("Copied to {}, slot {}.", &[&tr(&self.cards[c].title), &(i as u32 + 1)]),
+                Err(e) => say("Not copied: {}", &[&tr(&format!("{e:#}"))]),
             });
             if let Some((card, slot)) = self.current.as_mut().filter(|(card, _)| *card == c) {
                 *slot = self.cards[*card].slots.iter().position(|s| Some(&s.dir_name) == chosen.as_ref()).unwrap_or(0);
@@ -826,6 +906,9 @@ impl FfxSaveEditorApp {
             Over::RawItems => ("Inventory slots", &["Close"]),
             Over::Gear(_) => ("Equipment", &["Close"]),
             Over::Ability(..) => ("Ability", &["Close"]),
+            Over::NewGear => ("New equipment", &["Close"]),
+            Over::Grid => ("Sphere Grid", &["Close", "Start again", "Whole grid", "10 more nodes"]),
+            Over::NodeKind(_) => ("What the node holds", &["Close"]),
             Over::Changes => ("Changes that are not saved", &["Keep", "Take all back", "Save"]),
             Over::Backups => ("Backups", &["Close"]),
             Over::Quit => ("Save the changes?", &["Stay", "Do not save", "Save"]),
@@ -848,17 +931,29 @@ impl FfxSaveEditorApp {
                 let head = Rect::from_min_size(r.min + vec2(0.0, 8.0), vec2(r.width() - 70.0, 54.0));
                 look::stroke(&p, head, look::BLACK, look::BLACK, 0.0, 110.0, 3);
                 look::text(&p, head.min + vec2(22.0, 16.0), Align2::LEFT_CENTER, 17.0, title, look::TEAL, r.width() - 200.0);
+                if over == Over::Grid {
+                    nav.help = "Arrows walk, Enter activates, Tab goes to the next character. The wheel zooms.".into();
+                }
                 look::text(&p, head.min + vec2(22.0, 38.0), Align2::LEFT_CENTER, 15.0, &nav.help, look::WHITE, r.width() - 170.0);
 
                 let foot = r.bottom() - 46.0;
                 let each = ((r.width() - 60.0) / buttons.len() as f32).min(260.0);
+                // Left and right choose the button where no row wants them.
+                let chooses = small || over == Over::Changes;
+                if chooses && keys.side != 0 {
+                    self.button = (self.button as i64 + keys.side.signum()).clamp(0, buttons.len() as i64 - 1) as usize;
+                }
                 for (i, name) in buttons.iter().enumerate() {
                     let x = r.right() - 24.0 - each * (buttons.len() - i) as f32;
                     let place = Rect::from_min_size(pos2(x + 16.0, foot), vec2(each - 16.0, 34.0));
                     let last = i + 1 == buttons.len() && buttons.len() > 1;
                     let color = if last { look::GOLD } else { look::WHITE };
-                    // Enter takes the last button where there is nothing to choose.
-                    if look::button(ui, place, name, color, true, 10 + i as i32) || small && last && keys.enter {
+                    let chosen = chooses && self.button == i;
+                    let pressed = look::button(ui, place, name, color, true, 10 + i as i32);
+                    if chosen {
+                        look::cursor(ui.painter(), pos2(place.left() + 8.0, place.center().y));
+                    }
+                    if pressed || chosen && keys.enter {
                         then = match (&over, i) {
                             (_, 0) => Then::Close,
                             (Over::Changes, 1) => {
@@ -870,11 +965,33 @@ impl FfxSaveEditorApp {
                             (Over::Conflict(c, _), 1) => Then::Reload(*c),
                             (Over::Conflict(c, s), _) => Then::Save { force: Some((*c, *s)) },
                             (Over::Leave(path), _) => Then::Forget(path.clone()),
+                            (Over::Grid, _) => {
+                                let person = self.grid.person;
+                                if let Some(slot) = self.slot_mut() {
+                                    match i {
+                                        1 => slot.save.reset_grid(person),
+                                        2 => slot.save.complete_grid(person),
+                                        _ => {
+                                            let have = slot.save.advance(person, 0);
+                                            slot.save.advance(person, have + 10);
+                                        }
+                                    }
+                                }
+                                self.grid.follow();
+                                Then::Nothing
+                            }
                             _ => Then::Nothing,
                         };
                     }
                 }
                 let body = Rect::from_min_max(pos2(r.left(), head.bottom() + 8.0), pos2(r.right() - 8.0, foot - 10.0));
+                if over == Over::Grid {
+                    let got = self.grid_window(ui, body, keys);
+                    if !matches!(got, Then::Nothing) {
+                        then = got;
+                    }
+                    return;
+                }
                 ui.allocate_new_ui(egui::UiBuilder::new().max_rect(body), |ui| {
                     egui::ScrollArea::vertical().id_salt("over").auto_shrink(false).show(ui, |ui| {
                         ui.set_width(body.width() - 22.0);
@@ -919,7 +1036,7 @@ impl FfxSaveEditorApp {
                 for b in list {
                     let name = b.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
                     let small = library::ago(b.time);
-                    let help = format!("Put it back: {}", b.path.display());
+                    let help = say("Put it back: {}", &[&b.path.display()]);
                     if rows.line(&name, &small, &help, false) {
                         return Then::Restore(b);
                     }
@@ -928,6 +1045,8 @@ impl FfxSaveEditorApp {
             }
             Over::Places => return self.places(rows, fresh),
             Over::Ability(index, place) => return self.abilities(rows, *index, *place, fresh),
+            Over::NewGear => return self.new_gear(rows),
+            Over::NodeKind(node) => return self.node_kinds(rows, *node, fresh),
             _ => {}
         }
         let member = self.member;
@@ -951,10 +1070,95 @@ impl FfxSaveEditorApp {
         Then::Nothing
     }
 
+    fn grid_window(&mut self, ui: &mut Ui, body: Rect, keys: Keys) -> Then {
+        let top = Rect::from_min_size(body.min, vec2(body.width(), 34.0));
+        let mut person = self.grid.person as i64 + keys.page;
+        let names = &CHARACTER_NAMES[..GRID_PEOPLE];
+        let p = ui.painter().clone();
+        let clicked = look::tabs(ui, &p, top.shrink2(vec2(40.0, 0.0)), names, self.grid.person, 17.0);
+        if clicked != self.grid.person {
+            person = clicked as i64;
+        }
+        if person != self.grid.person as i64 {
+            self.grid.choose(person.rem_euclid(GRID_PEOPLE as i64) as usize);
+            self.member = self.grid.person;
+        }
+        let Some((c, s)) = self.current else {
+            return Then::Close;
+        };
+        let picture = Rect::from_min_max(pos2(body.left() + 24.0, top.bottom() + 4.0), body.max - vec2(16.0, 0.0));
+        let save = &mut self.cards[c].slots[s].save;
+        match self.grid.show(ui, picture, save, keys) {
+            Wish::Nothing => Then::Nothing,
+            Wish::ChangeKind(node) => Then::Open(Over::NodeKind(node)),
+            Wish::Toggle(node) => {
+                let person = self.grid.person;
+                match save.node(node) {
+                    Some((kind, _)) if is_lock(kind) => Then::Open(Over::NodeKind(node)),
+                    Some((_, who)) => {
+                        save.activate(person, node, who & (1 << person) == 0);
+                        Then::Nothing
+                    }
+                    None => Then::Nothing,
+                }
+            }
+        }
+    }
+
+    fn node_kinds(&mut self, rows: &mut Rows, node: usize, fresh: bool) -> Then {
+        let mut search = std::mem::take(&mut self.search);
+        rows.edit("Find", "Type a part of the name.", &mut search, "everything a node can hold", fresh);
+        let wanted = search.to_lowercase();
+        self.search = search;
+        let Some(slot) = self.slot_mut() else {
+            return Then::Close;
+        };
+        let now = slot.save.node(node).map(|n| n.0);
+        // The last three rows of the table are unused copies of a lock.
+        for kind in (1..NODE_KINDS.len() as u8 - 3).chain([0]) {
+            let name = kind_name(kind);
+            if name.to_lowercase().contains(&wanted)
+                && rows.line(name, "", "Everyone who has activated the node gets the new value.", now == Some(kind))
+            {
+                slot.save.set_node_kind(node, kind);
+                return Then::Close;
+            }
+        }
+        Then::Nothing
+    }
+
+    fn new_gear(&mut self, rows: &mut Rows) -> Then {
+        let mut made = None;
+        for (id, name) in CHARACTER_NAMES[..GRID_PEOPLE].iter().enumerate() {
+            for (kind, what) in ["weapon", "armour"].into_iter().enumerate() {
+                let label = format!("{name}, {}", tr(what));
+                if rows.line(&label, "", "Four free slots. Choose the abilities next.", false) {
+                    made = Some((id as u8, kind as u8));
+                }
+            }
+        }
+        let (Some((owner, kind)), Some(slot)) = (made, self.slot_mut()) else {
+            return Then::Nothing;
+        };
+        match slot.save.add_equipment(owner, kind) {
+            Some(i) => {
+                self.over.pop();
+                Then::Open(Over::Gear(i))
+            }
+            None => Then::Say(tr("There is no room: the party has 200 pieces already.").into()),
+        }
+    }
+
     fn places(&mut self, rows: &mut Rows, fresh: bool) -> Then {
         let mut all = self.all_places;
         rows.switch("Show", "The stations of the story, or every place that can be loaded.", &mut all, ["Story", "Everything"]);
         self.all_places = all;
+        let mut with = self.with_party;
+        if !all {
+            let help = "Whoever has joined by then comes along, about as strong as usual. Nobody gets weaker.";
+            rows.switch("Party", help, &mut with, ["As it is", "As at that point"]);
+            self.with_party = with;
+        }
         let mut search = std::mem::take(&mut self.search);
         rows.edit("Find", "Type a part of the name.", &mut search, "all places", fresh);
         let wanted = search.to_lowercase();
@@ -966,9 +1170,12 @@ impl FfxSaveEditorApp {
         let mut then = Then::Nothing;
         if !all {
             for p in CHAPTER_PRESETS.iter().filter(|p| p.label.to_lowercase().contains(&wanted)) {
-                let story = p.story_progress.map_or(String::new(), |s| format!("story {s}"));
-                if rows.line(p.label, &story, "Goes there and sets the story to that point. The party stays as it is.", p.event_id == here) {
+                let story = p.story_progress.map_or(String::new(), |s| say("story {}", &[&s]));
+                if rows.line(p.label, &story, "Goes there and sets the story to that point.", p.event_id == here) {
                     slot.save.apply_warp_preset(p);
+                    if with {
+                        slot.save.party_for(p);
+                    }
                     then = Then::Close;
                 }
             }
@@ -976,7 +1183,7 @@ impl FfxSaveEditorApp {
         }
         for &(event, map, area) in &EVENTS {
             let name = area_name(area);
-            let small = format!("event {event}   map {map}");
+            let small = say("event {}   map {}", &[&event, &map]);
             if !name.to_lowercase().contains(&wanted) && !small.contains(&wanted) {
                 continue;
             }
@@ -1018,7 +1225,9 @@ impl FfxSaveEditorApp {
         if id != SLOT_EMPTY {
             e.slots = e.slots.max(place as u8 + 1);
         }
+        e.rename();
         slot.save.set_equipment(&e);
+        slot.save.refresh();
         Then::Close
     }
 }
@@ -1099,14 +1308,14 @@ fn member_window(rows: &mut Rows, save: &mut FfxSave, id: usize) {
     changed |= value!(rows, "Base HP", "", m.base_hp, 0..=99_999);
     changed |= value!(rows, "Base MP", "", m.base_mp, 0..=9999);
     for (i, (name, _)) in STATS.iter().enumerate() {
-        changed |= value!(rows, &format!("Base {}", name.to_lowercase()), "", m.base_stats[i], 0..=255);
+        changed |= value!(rows, &say("Base: {}", &[&tr(name).to_lowercase()]), "", m.base_stats[i], 0..=255);
     }
     rows.heading("Records", "");
     changed |= value!(rows, "Battles", "", m.battles, 0..=999_999);
     changed |= value!(rows, "Enemies defeated", "", m.kills, 0..=999_999);
     changed |= value!(rows, "Times knocked out", "", m.knockouts, 0..=999_999);
     rows.heading("Party flags", "The story sets them. Wrong ones can block a scene.");
-    for (bit, label) in [(0, "In the party"), (4, "Has joined once"), (2, "Cannot be swapped")] {
+    for (bit, label) in [(4, "Has joined once"), (1, "Has left for good"), (2, "Cannot be swapped")] {
         let mut on = m.party_flags & (1 << bit) != 0;
         if rows.switch(label, "", &mut on, ON_OFF) {
             m.party_flags ^= 1 << bit;
@@ -1124,7 +1333,7 @@ fn raw_items_window(rows: &mut Rows, save: &mut FfxSave) {
         let mut it = save.item(i / 2);
         let changed = if i % 2 == 0 {
             let mut id = it.id as i64;
-            let name = format!("{}   {}", i / 2 + 1, if it.count > 0 { item_name(it.id) } else { "free" });
+            let name = format!("{}   {}", i / 2 + 1, if it.count > 0 { item_name(it.id) } else { tr("free") });
             let c = rows.tile_number(r, &name, "The number of the item.", &mut id, Number::new(0..=0xFFFF));
             it.id = id as u16;
             c
@@ -1144,15 +1353,22 @@ fn gear_window(rows: &mut Rows, save: &mut FfxSave, index: usize) -> Then {
     let mut then = Then::Nothing;
     let mut e = save.equipment(index);
     let mut changed = false;
-    let kind = if e.kind == 0 { "Weapon" } else { "Armour" };
     let owner = CHARACTER_NAMES.get(e.owner as usize).copied().unwrap_or("?");
-    rows.info("Belongs to", "", &format!("{owner}, {}", kind.to_lowercase()));
+    let kind = tr(if e.kind == 0 { "weapon" } else { "armour" });
+    rows.info(e.title(), "The game chooses the name by the abilities.", &format!("{owner}, {kind}"));
+    let worn = e.equipped_by != UNEQUIPPED;
+    if worn {
+        rows.info("Worn", "To take it off, put something else on.", owner);
+    } else if rows.action("Put on", "In place of what its owner wears now.", owner) {
+        save.equip(index);
+        return Then::Say(say("{} wears {}.", &[&owner, &e.title()]));
+    }
     changed |= value!(rows, "Slots", "How many abilities fit on it.", e.slots, 0..=4);
     for i in 0..4 {
         let name = ability_name(e.abilities[i]);
         if i < e.slots as usize || name.is_some() {
-            let help = "Choose another ability. The game renames the equipment when it is customized there.";
-            if rows.action(&format!("Ability {}", i + 1), help, name.unwrap_or("Free")) {
+            let help = "Choose another ability.";
+            if rows.action(&say("Ability {}", &[&(i + 1)]), help, name.unwrap_or("Free")) {
                 then = Then::Open(Over::Ability(index, i));
             }
         }
@@ -1173,12 +1389,22 @@ fn gear_window(rows: &mut Rows, save: &mut FfxSave, index: usize) -> Then {
         }
     }
     if changed {
+        e.rename();
         save.set_equipment(&e);
+        save.refresh();
+    }
+    if !worn {
+        rows.space();
+        if rows.action("Throw away", "Undo brings it back.", e.title()) {
+            save.remove_equipment(index);
+            return Then::Close;
+        }
     }
     then
 }
 
 pub fn run_gui(initial_path: Option<PathBuf>) -> Result<()> {
+    library::load_language();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0 * U + 160.0, 760.0])
@@ -1190,7 +1416,7 @@ pub fn run_gui(initial_path: Option<PathBuf>) -> Result<()> {
         options,
         Box::new(move |cc| {
             look::setup(&cc.egui_ctx);
-            Ok(Box::new(FfxSaveEditorApp::new(initial_path)))
+            Ok(Box::new(FfxSaveEditorApp::new(initial_path).with_pad(&cc.egui_ctx)))
         }),
     )
     .map_err(|e| anyhow::anyhow!("eframe error: {e}"))

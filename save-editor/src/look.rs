@@ -2,6 +2,7 @@
 //! an orange stroke under what is chosen, and the game's cursor. Rows work with the mouse and the arrow keys.
 
 use crate::library::thousands;
+use crate::words::tr;
 use eframe::egui::{self, epaint, pos2, vec2, Align2, Color32, FontId, Pos2, Rect, Sense, Ui, Vec2};
 use std::ops::RangeInclusive;
 
@@ -153,7 +154,7 @@ pub fn cursor(p: &egui::Painter, at: Pos2) {
 
 /// Text with the hard shadow of the game, cut short if it is wider than `most`. Returns its width.
 pub fn text(p: &egui::Painter, at: Pos2, align: Align2, size: f32, s: &str, color: Color32, most: f32) -> f32 {
-    let mut job = egui::text::LayoutJob::simple_singleline(s.into(), FontId::proportional(size), Color32::PLACEHOLDER);
+    let mut job = egui::text::LayoutJob::simple_singleline(tr(s).into(), FontId::proportional(size), Color32::PLACEHOLDER);
     job.wrap = egui::text::TextWrapping::truncate_at_width(most.max(10.0));
     let galley = p.layout_job(job);
     let r = align.anchor_size(at, galley.size());
@@ -164,7 +165,7 @@ pub fn text(p: &egui::Painter, at: Pos2, align: Align2, size: f32, s: &str, colo
 }
 
 pub fn text_width(p: &egui::Painter, size: f32, s: &str) -> f32 {
-    p.layout_no_wrap(s.into(), FontId::proportional(size), WHITE).size().x
+    p.layout_no_wrap(tr(s).into(), FontId::proportional(size), WHITE).size().x
 }
 
 /* ---- keys ---- */
@@ -175,8 +176,8 @@ pub struct Nav {
     pub at: usize,
     count: usize,
     next: usize,
-    keys: Keys,
-    scroll: bool,
+    pub keys: Keys,
+    pub scroll: bool,
     pub help: String,
 }
 
@@ -228,10 +229,26 @@ impl Keys {
             }
             false
         });
+        keys.leave_field(ctx, editing);
+        keys
+    }
+
+    /// Both together
+    pub fn with(mut self, other: Keys) -> Keys {
+        self.up |= other.up;
+        self.down |= other.down;
+        self.side += other.side;
+        self.enter |= other.enter;
+        self.page += other.page;
+        self.escape |= other.escape;
+        self
+    }
+
+    fn leave_field(&self, ctx: &egui::Context, editing: Option<egui::Id>) {
+        let keys = self;
         if let Some(id) = editing.filter(|_| keys.up || keys.down) {
             ctx.memory_mut(|m| m.surrender_focus(id));
         }
-        keys
     }
 }
 
@@ -432,8 +449,8 @@ impl Rows<'_> {
         let before = *v;
         let seed = self.nav.next as i32;
         for (i, name) in names.iter().enumerate() {
-            let x = value.center().x + (i as f32 - 0.5) * (value.width() * 0.36).min(200.0);
-            let hit = Rect::from_center_size(pos2(x, value.center().y), vec2(110.0, ROW));
+            let x = value.center().x + (i as f32 - 0.5) * (value.width() * 0.42).min(210.0);
+            let hit = Rect::from_center_size(pos2(x, value.center().y), vec2(190.0, ROW));
             let r = self.ui.interact(hit, place.response.id.with(i), Sense::click());
             let p = self.ui.painter();
             if (i == 1) == *v {
@@ -441,7 +458,7 @@ impl Rows<'_> {
                 underline(p, x - w / 2.0, value.center().y + 8.0, w, 80 + seed);
             }
             let color = if r.hovered() { GOLD } else { WHITE };
-            text(p, hit.center(), Align2::CENTER_CENTER, TEXT, name, color, 110.0);
+            text(p, hit.center(), Align2::CENTER_CENTER, TEXT, name, color, 190.0);
             if r.clicked() {
                 *v = i == 1;
             }
@@ -473,7 +490,7 @@ impl Rows<'_> {
         let (place, value) = self.labelled(label, help);
         let edit = egui::TextEdit::singleline(v)
             .frame(false)
-            .hint_text(egui::RichText::new(hint).color(GREY))
+            .hint_text(egui::RichText::new(tr(hint)).color(GREY))
             .horizontal_align(egui::Align::Center)
             .vertical_align(egui::Align::Center)
             .margin(egui::Margin::ZERO);
