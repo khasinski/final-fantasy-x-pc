@@ -18,6 +18,29 @@ int main(void)
 {
     s16 out[2];
 
+    /* Core 1. With reverb writes disabled, the final delay reads a constant
+     * from RAM. The center tap of the upsampler passes it through unchanged.
+     * EVOL is signed Q15, whereas MVOL is a fixed volume shifted left once. */
+    spuReset();
+    spuWrite(0x5AA, 0x3000);
+    for (int i = 0; i < 128; ++i) {
+        spuWrite(0x5AC, 16384);
+    }
+    spuWrite(0x6E2, 0x3000); /* ESA low */
+    spuWrite(0x788, 0x2000);
+    spuWrite(0x78A, 0x2000);
+    spuWrite(0x78C, 0x3200);
+    spuWrite(0x78E, 0xCE00);
+    for (int i = 0; i < 65; ++i) {
+        spuSample(out);
+    }
+    CHECK(out[0] == 3200 && out[1] == -3200);
+    spuWrite(0x78C, 0x4000);
+    spuWrite(0x78E, 0x8000);
+    spuSample(out);
+    spuSample(out);
+    CHECK(out[0] == 4096 && out[1] == -8192);
+
     spuReset();
     spuWrite(0x19E, 0x3000);
     spuWrite(0x59E, 0x3001);
