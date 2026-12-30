@@ -2280,11 +2280,10 @@ static void hwReadOnMain(void *arg)
         }
         gsSurfacePages(&rtPages, PSMCT32, rt->fbp, rt->fbw, rt->lh);
         int hit = 0;
-        for (int w = 0; w < 8; w++) {
-            if (rtPages.bits[w] & pages[w]) {
-                hit = 1;
-                break;
-            }
+        /* The rest of the target may hold newer data that the game uploaded over it. */
+        for (int w = 0; w < GS_PAGES / 64; w++) {
+            rtPages.bits[w] &= pages[w] & s_DrawnPages.bits[w];
+            hit |= rtPages.bits[w] != 0;
         }
         if (!hit) {
             continue;
@@ -2337,7 +2336,12 @@ static void hwReadOnMain(void *arg)
         if (px) {
             for (u32 y = 0; y < h; y++) {
                 const u32 *row = px + (size_t)y * w;
-                for (u32 x = 0; x < w; x++) {
+                for (u32 x = 0; x < w && x < rt->fbw * 64; x++) {
+                    u32 page = (rt->fbp / 32 + y / 32 * rt->fbw + x / 64) % GS_PAGES;
+                    if (!(rtPages.bits[page / 64] >> page % 64 & 1)) {
+                        x |= 63;
+                        continue;
+                    }
                     gsWritePixel(PSMCT32, rt->fbp, rt->fbw, x, y, row[x]);
                 }
             }
@@ -2351,7 +2355,8 @@ static void hwReadOnMain(void *arg)
 
 static void hwRead(const u64 *pages)
 {
-    if (!s_HwOpen) {
+    /* A read waits for the GPU, so only do it when the game itself asks for the picture. */
+    if (!s_HwOpen || !gsHostRead) {
         return;
     }
     int need = 0;

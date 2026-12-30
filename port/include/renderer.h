@@ -28,6 +28,9 @@ typedef struct FfxBlockWrite {
     const u32 *mask;           /* 64 words, or 0 if all bits were written */
 } FfxBlockWrite;
 
+/* 1 while the game copies a picture back to main memory. Other calls of read() are for palettes and copies inside GS memory. */
+extern int gsHostRead;
+
 typedef struct FfxRenderer {
     const char *name, *what;
     /* Begins to draw. The contents of gsMemory are up to date. Returns 0, or why it cannot. */

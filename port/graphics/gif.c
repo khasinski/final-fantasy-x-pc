@@ -113,6 +113,8 @@ void gsFlush(void)
     memset(&s_Targets, 0, sizeof(s_Targets));
 }
 
+int gsHostRead;
+
 /* Brings the pages up to date in gsMemory */
 static void readBack(const GsPages *pages)
 {
@@ -931,7 +933,9 @@ void gsStoreImage(u64 bitbltbuf, u64 trxpos, u64 trxreg, void *out, u32 size)
 
     gsFlush();
     gsTransferPages(&pages, psm, bp, bw, sx, sy, w, h);
+    gsHostRead = 1;
     readBack(&pages);
+    gsHostRead = 0;
     memset(out, 0, size);
     for (y = 0; y < h; y++) {
         for (x = 0; x < w && p + (bits + 7) / 8 <= end; x++) {
