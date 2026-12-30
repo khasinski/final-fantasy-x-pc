@@ -391,7 +391,7 @@ typedef struct HwRT {
     int scale;
     SDL_GPUTexture *tex;
     u32 lastUsedFrame;
-    u8 valid, drawn, cleared, cpuDirty;
+    u8 valid, drawn, cleared, cpuDirty, fpsm, hasAlpha;
 } HwRT;
 
 typedef struct HwDepth {
@@ -408,6 +408,7 @@ static HwDepth s_Depths[MAX_DEPTHS];
 static GsPages s_DrawnPages;
 static GsPages s_CpuDirtyPages;
 static u64 s_RtDrawnPageMask[GS_PAGES / 64]; /* bit (fbp/32) set immediately in hwDrawVertices for same-frame RTT */
+static s16 s_PageOwner[GS_PAGES]; /* index into s_RTs[] that last drew into each GS page, or -1 */
 
 static HwRT *findRT(u32 fbp, u32 fbw)
 {
@@ -486,6 +487,11 @@ static HwRT *getOrCreateRT(u32 fbp, u32 fbw)
         .num_levels = 1,
     };
     HwRT *rt = &s_RTs[freeSlot];
+    for (u32 p = 0; p < GS_PAGES; p++) {
+        if (s_PageOwner[p] == freeSlot) {
+            s_PageOwner[p] = -1;
+        }
+    }
     memset(rt, 0, sizeof(*rt));
     rt->fbp = fbp;
     rt->fbw = fbw;
@@ -1220,6 +1226,10 @@ static void hwRecord(SDL_GPUCommandBuffer *commands)
     u8 curSamplerIdx = 255;
     int curIs3d = -1;
     HwRT *curRt = NULL;
+    HwRT *ownerRt = NULL;
+    SDL_Rect ownerSc = { -1, -1, -1, -1 };
+    u32 ownerPsm = ~0u;
+    int curRtIdx = -1;
 
     for (u32 i = 0; i < s_DrawCount; i++) {
         const HwDrawCall *dc = &s_Draws[i];
@@ -1365,6 +1375,7 @@ static void hwRecord(SDL_GPUCommandBuffer *commands)
             curFbp = dc->fbp;
             curFbw = dc->fbw;
             curZbp = dc->zbp;
+            curRtIdx = (int)(curRt - s_RTs);
             curPipeKey = ~0u;
             curFixAlpha = -1.0f;
             curScissor = (SDL_Rect){ -1, -1, -1, -1 };
@@ -1401,6 +1412,34 @@ static void hwRecord(SDL_GPUCommandBuffer *commands)
         if (sy1 > maxH) sy1 = maxH;
         if (sx1 <= sx0 || sy1 <= sy0) {
             continue;
+        }
+        u32 colorMask = (dc->pipeKey >> 8) & 0xFu;
+        if (colorMask != 0 && curRtIdx >= 0) {
+            curRt->fpsm = (u8)dc->fpsm;
+            if (dc->fpsm == PSMCT32 && (colorMask & SDL_GPU_COLORCOMPONENT_A)) {
+                curRt->hasAlpha = 1;
+            }
+            int lx0 = dc->scX0 < 0 ? 0 : dc->scX0;
+            int ly0 = dc->scY0 < 0 ? 0 : dc->scY0;
+            int lx1 = dc->scX1 > (int)curRt->lw ? (int)curRt->lw : dc->scX1;
+            int ly1 = dc->scY1 > (int)curRt->lh ? (int)curRt->lh : dc->scY1;
+            if (lx1 > lx0 && ly1 > ly0 &&
+                (curRt != ownerRt || lx0 != ownerSc.x || ly0 != ownerSc.y ||
+                 (lx1 - lx0) != ownerSc.w || (ly1 - ly0) != ownerSc.h || dc->fpsm != ownerPsm)) {
+                GsPages dp = { 0 };
+                gsPagesOf(&dp, dc->fpsm, curRt->fbp, curRt->fbw, (u32)lx0, (u32)ly0, (u32)(lx1 - lx0), (u32)(ly1 - ly0));
+                for (int w = 0; w < GS_PAGES / 64; w++) {
+                    u64 bits = dp.bits[w];
+                    while (bits) {
+                        unsigned int bit = (unsigned int)__builtin_ctzll(bits);
+                        s_PageOwner[w * 64 + (int)bit] = (s16)curRtIdx;
+                        bits &= bits - 1;
+                    }
+                }
+                ownerRt = curRt;
+                ownerSc = (SDL_Rect){ lx0, ly0, lx1 - lx0, ly1 - ly0 };
+                ownerPsm = dc->fpsm;
+            }
         }
         SDL_Rect sc = { sx0, sy0, sx1 - sx0, sy1 - sy0 };
         if (sc.x != curScissor.x || sc.y != curScissor.y || sc.w != curScissor.w || sc.h != curScissor.h) {
@@ -1612,9 +1651,11 @@ static void hwOpenOnMain(void *arg)
     memset(&s_DrawnPages, 0, sizeof(s_DrawnPages));
     memset(&s_CpuDirtyPages, 0, sizeof(s_CpuDirtyPages));
     memset(s_RtDrawnPageMask, 0, sizeof(s_RtDrawnPageMask));
+    memset(s_PageOwner, -1, sizeof(s_PageOwner));
     for (int i = 0; i < MAX_RTS; i++) {
         s_RTs[i].drawn = 0;
         s_RTs[i].cleared = 0;
+        s_RTs[i].hasAlpha = 0;
     }
     for (int i = 0; i < MAX_DEPTHS; i++) {
         s_Depths[i].cleared = 0;
@@ -1650,11 +1691,20 @@ static u32 packRgba(const u8 rgba[4])
     return (u32)rgba[0] | ((u32)rgba[1] << 8) | ((u32)rgba[2] << 16) | ((u32)rgba[3] << 24);
 }
 
-static void markDrawn(const GsState *s)
+static void markDrawn(const GsState *s, const GsWindow *win)
 {
     GsPages framePages = { 0 };
+    u32 fbw = s->fbw ? s->fbw : 8u;
+    int lw = (int)(fbw * 64u);
+    int lh = lw <= 768 ? 576 : 512;
+    int x0 = win->x0 < 0 ? 0 : win->x0;
+    int y0 = win->y0 < 0 ? 0 : win->y0;
+    int x1 = win->x1 > lw ? lw : win->x1;
+    int y1 = win->y1 > lh ? lh : win->y1;
 
-    gsSurfacePages(&framePages, s->fpsm, s->fbp, s->fbw, 512);
+    if (x1 > x0 && y1 > y0) {
+        gsPagesOf(&framePages, s->fpsm, s->fbp, fbw, (u32)x0, (u32)y0, (u32)(x1 - x0), (u32)(y1 - y0));
+    }
     for (int i = 0; i < GS_PAGES / 64; i++) {
         s_DrawnPages.bits[i] |= framePages.bits[i];
         s_CpuDirtyPages.bits[i] &= ~framePages.bits[i];
@@ -1814,7 +1864,7 @@ static void hwDrawVertices(const GsState *s, u32 stateGen, const u32 *palette, u
     /* Track drawn pages so loadClut/readBack know about HW targets, and mark fbp immediately
      * so same-frame render-to-texture (e.g. hilltop FFX logo refraction rings at fbp=0x1A00)
      * resolves as a GPU RT instead of reading stale gsMemory! */
-    markDrawn(s);
+    markDrawn(s, win);
 
     /* Compute pipeline key and fragment flags */
     u32 ate = s->test & 1u;
@@ -2029,7 +2079,7 @@ static void hwDrawStaticMap(const GsState *s, u32 stateGen, const u32 *palette, 
     float texH = (float)(1u << s->th);
     u8 isFeedback = (s->flags & GS_FEEDBACK) != 0;
 
-    markDrawn(s);
+    markDrawn(s, win);
 
     u32 ate = s->test & 1u;
     u32 atst = (s->test >> 1) & 7u;
@@ -2245,10 +2295,12 @@ static void hwWritten(const FfxBlockWrite *blocks, u32 count)
         s_CpuDirtyPages.bits[page / 64] |= bit;
         s_DrawnPages.bits[page / 64] &= ~bit;
         s_RtDrawnPageMask[page / 64] &= ~bit;
+        s_PageOwner[page] = -1;
         for (int r = 0; r < MAX_RTS; r++) {
             if (s_RTs[r].valid && s_RTs[r].fbp / 32u == page) {
                 s_RTs[r].drawn = 0;
                 s_RTs[r].cpuDirty = 1;
+                s_RTs[r].hasAlpha = 0;
             }
         }
     }
@@ -2263,6 +2315,7 @@ static void hwImagePages(u32 first, u32 count)
         s_CpuDirtyPages.bits[page / 64] |= bit;
         s_DrawnPages.bits[page / 64] &= ~bit;
         s_RtDrawnPageMask[page / 64] &= ~bit;
+        s_PageOwner[page] = -1;
     }
     for (int r = 0; r < MAX_RTS; r++) {
         if (s_RTs[r].valid) {
@@ -2270,6 +2323,7 @@ static void hwImagePages(u32 first, u32 count)
             if (basePage >= first && basePage < first + count) {
                 s_RTs[r].drawn = 0;
                 s_RTs[r].cpuDirty = 1;
+                s_RTs[r].hasAlpha = 0;
             }
         }
     }
@@ -2299,12 +2353,15 @@ static void hwReadOnMain(void *arg)
         if (!rt->valid || !rt->drawn || !rt->tex || !rt->lw || !rt->lh) {
             continue;
         }
-        gsSurfacePages(&rtPages, PSMCT32, rt->fbp, rt->fbw, rt->lh);
         int hit = 0;
-        /* The rest of the target may hold newer data that the game uploaded over it. */
-        for (int w = 0; w < GS_PAGES / 64; w++) {
-            rtPages.bits[w] &= pages[w] & s_DrawnPages.bits[w];
-            hit |= rtPages.bits[w] != 0;
+        /* Only read back pages whose most recent GPU writer is this exact RT. */
+        for (u32 p = 0; p < GS_PAGES; p++) {
+            if (s_PageOwner[p] == i &&
+                ((pages[p / 64] >> (p % 64)) & 1ull) &&
+                ((s_DrawnPages.bits[p / 64] >> (p % 64)) & 1ull)) {
+                rtPages.bits[p / 64] |= 1ull << (p % 64);
+                hit = 1;
+            }
         }
         if (!hit) {
             continue;
@@ -2353,22 +2410,38 @@ static void hwReadOnMain(void *arg)
         SDL_EndGPUCopyPass(cp);
         hwSendCommands(cmd, 1);
 
+        /* Preserve bits 24..31 (PSMT8H/PSMT4HL/PSMT4HH textures) when reading back
+         * PSMCT24 targets or PSMCT32 targets whose alpha channel was masked off. */
+        u32 psm = rt->fpsm;
+        if (psm == PSMCT32 && !rt->hasAlpha) {
+            psm = PSMCT24;
+        }
+        u32 pageH = (psm & 7) == 2 ? 64u : 32u;
         const u32 *px = (const u32 *)SDL_MapGPUTransferBuffer(dev, s_ReadTb, false);
         if (px) {
             for (u32 y = 0; y < h; y++) {
                 const u32 *row = px + (size_t)y * w;
-                for (u32 x = 0; x < w && x < rt->fbw * 64; x++) {
-                    u32 page = (rt->fbp / 32 + y / 32 * rt->fbw + x / 64) % GS_PAGES;
-                    if (!(rtPages.bits[page / 64] >> page % 64 & 1)) {
-                        x |= 63;
+                u32 rowBase = rt->fbp / 32u + (y / pageH) * rt->fbw;
+                for (u32 x = 0; x < w && x < rt->fbw * 64u; x++) {
+                    u32 page = (rowBase + x / 64u) % GS_PAGES;
+                    if (!(rtPages.bits[page / 64] >> (page % 64) & 1ull)) {
+                        x |= 63u;
                         continue;
                     }
-                    gsWritePixel(PSMCT32, rt->fbp, rt->fbw, x, y, row[x]);
+                    u32 val = row[x];
+                    if ((psm & 7) == 2) {
+                        u32 r = (val >> 3) & 31u;
+                        u32 g = (val >> 11) & 31u;
+                        u32 b = (val >> 19) & 31u;
+                        u32 a = (val & 0x80000000u) ? 0x8000u : 0u;
+                        val = r | (g << 5) | (b << 10) | a;
+                    }
+                    gsWritePixel(psm, rt->fbp, rt->fbw, x, y, val);
                 }
             }
             SDL_UnmapGPUTransferBuffer(dev, s_ReadTb);
         }
-        for (int word = 0; word < 8; word++) {
+        for (int word = 0; word < GS_PAGES / 64; word++) {
             s_DrawnPages.bits[word] &= ~rtPages.bits[word];
         }
     }
