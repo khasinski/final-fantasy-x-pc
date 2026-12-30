@@ -5,6 +5,7 @@
 #include "ffx/types_save.h"
 #include <ctype.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 enum { GET_INFO = 1, OPEN, CLOSE, SEEK, READ, WRITE, FLUSH = 0xA, MKDIR, CHDIR, GET_DIR, SET_INFO, DELETE, FORMAT, ENT_SPACE = 0x12, RENAME };
@@ -188,20 +189,38 @@ int sceMcChdir(int port, int slot, const char *path, char *old)
 
 typedef struct Listing {
     const char *folder, *pattern;
-    McTblGetDir *table;
-    int count, max;
+    McTblGetDir *entries;
+    int count, capacity;
 } Listing;
+
+static McTblGetDir *s_DirEntries;
+static int s_DirCount, s_DirCapacity, s_DirCursor;
+
+static int compareEntries(const void *a, const void *b)
+{
+    return strcmp(((const McTblGetDir *)a)->name, ((const McTblGetDir *)b)->name);
+}
 
 static void list(void *context, const char *name)
 {
     Listing *l = context;
-    McTblGetDir *e = l->table + l->count;
+    McTblGetDir *e;
     char path[1400];
     FILE *f;
 
-    if (l->count >= l->max || strlen(name) >= sizeof(e->name) || !matches(l->pattern, name)) {
+    if (strlen(name) >= sizeof(e->name) || !matches(l->pattern, name)) {
         return;
     }
+    if (l->count >= l->capacity) {
+        int next = l->capacity ? l->capacity * 2 : 32;
+        McTblGetDir *grown = realloc(l->entries, (size_t)next * sizeof(*grown));
+        if (!grown) {
+            return;
+        }
+        l->entries = grown;
+        l->capacity = next;
+    }
+    e = l->entries + l->count;
     memset(e, 0, sizeof(*e));
     strcpy(e->name, name);
     snprintf(path, sizeof(path), "%s/%s", l->folder, name);
@@ -219,30 +238,49 @@ static void list(void *context, const char *name)
     l->count++;
 }
 
-/* The game asks for all entries in one call, so the flag for the rest of a listing returns nothing. */
+/* flags == 0 starts a new directory listing; flags != 0 continues from where the previous call stopped.
+ * The save menu and Al Bhed Compilation Sphere iterate saves with max == 1 and flags == 1. */
 int sceMcGetDir(int port, int slot, const char *path, int flags, int max, McTblGetDir *table)
 {
     char name[1024], *slash;
-    Listing l = { name, "", table, 0, max };
+    int count;
 
     (void)slot;
     if (!present(port)) {
         return done(GET_DIR, NO_CARD);
     }
-    if (flags) {
+    if (!flags) {
+        Listing l = { name, "", s_DirEntries, 0, s_DirCapacity };
+
+        s_DirCount = 0;
+        s_DirCursor = 0;
+        if (hostPath(name, sizeof(name), path) != 0) {
+            return done(GET_DIR, NO_ENTRY);
+        }
+        slash = strrchr(name, '/');
+        *slash = 0;
+        l.pattern = slash + 1;
+        if (!hostIsDirectory(name)) {
+            return done(GET_DIR, NO_ENTRY);
+        }
+        hostListDirectory(name, list, &l);
+        s_DirEntries = l.entries;
+        s_DirCapacity = l.capacity;
+        s_DirCount = l.count;
+        if (s_DirCount > 1) {
+            qsort(s_DirEntries, (size_t)s_DirCount, sizeof(*s_DirEntries), compareEntries);
+        }
+    }
+    if (max <= 0 || !table || s_DirCursor >= s_DirCount) {
         return done(GET_DIR, 0);
     }
-    if (hostPath(name, sizeof(name), path) != 0) {
-        return done(GET_DIR, NO_ENTRY);
+    count = s_DirCount - s_DirCursor;
+    if (count > max) {
+        count = max;
     }
-    slash = strrchr(name, '/');
-    *slash = 0;
-    l.pattern = slash + 1;
-    if (!hostIsDirectory(name)) {
-        return done(GET_DIR, NO_ENTRY);
-    }
-    hostListDirectory(name, list, &l);
-    return done(GET_DIR, l.count);
+    memcpy(table, s_DirEntries + s_DirCursor, (size_t)count * sizeof(*table));
+    s_DirCursor += count;
+    return done(GET_DIR, count);
 }
 
 int sceMcSetFileInfo(int port, int slot, const char *name, McTblGetDir *info, u32 flags)

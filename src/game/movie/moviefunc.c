@@ -4,6 +4,7 @@
  * call draws the picture of a movie decoded in memory. The numbered native functions are the movie commands of the
  * event scripts: start, wait, frame number, close and sound mode. */
 #include "common.h"
+#include "ffx/host_hooks.h"
 #include "ffx/gs_regs.h"
 #include "ffx/dma_channel.h"
 #include "ffx/op_pad.h"
@@ -383,17 +384,29 @@ void MovieBuildFramePacket(MovGifQword *p, u32 tbp0, int x, int y, int w, int h,
     SET_AD(p[4], 0x60, GS_REG_TEX1_1);
     SET_AD(p[5], MOVIE_GIF_SPRITE, MOVIE_GIF_SPRITE_REGISTERS);
 
-    x += 0x800;
-    y += 0x800;
-    x -= w / 2;
-    y -= h / 2;
+    {
+        int x0, x1;
+        if (ffxWide < 1.0f) {
+            float cx = (float)x * ffxWide;
+            float hw = (float)w * 0.5f * ffxWide;
+            float fx0 = cx - hw;
+            float fx1 = cx + hw;
+            x0 = 0x800 + (int)(fx0 >= 0.0f ? fx0 + 0.5f : fx0 - 0.5f);
+            x1 = 0x800 + (int)(fx1 >= 0.0f ? fx1 + 0.5f : fx1 - 0.5f);
+        } else {
+            x0 = x + 0x800 - w / 2;
+            x1 = x0 + w;
+        }
+        y += 0x800;
+        y -= h / 2;
 
-    SET_UV(p[6], 1, 1);
-    SET_W4(p[7], 0x80, 0x80, 0x80, 0x80);
-    SET_W4(p[8], x << 4, y << 4, 0xFFFFFF, 0);
-    SET_UV(p[9], w, h);
-    SET_W4(p[10], 0x80, 0x80, 0x80, 0x80);
-    SET_W4(p[11], (x + w) << 4, (y + h) << 4, 0xFFFFFF, 0);
+        SET_UV(p[6], 1, 1);
+        SET_W4(p[7], 0x80, 0x80, 0x80, 0x80);
+        SET_W4(p[8], x0 << 4, y << 4, 0xFFFFFF, 0);
+        SET_UV(p[9], w, h);
+        SET_W4(p[10], 0x80, 0x80, 0x80, 0x80);
+        SET_W4(p[11], x1 << 4, (y + h) << 4, 0xFFFFFF, 0);
+    }
 
     p[12].q = 0;
     p[12].w.w0 = DMA_TAG_END(0);
@@ -407,12 +420,18 @@ void MovieDrawMemFrame(void) {
     MovGifQword *pkt;
 
     if (mode == 2 && g_MovieMemActive != 0) {
-        if (((MovieWork *)g_MovieMemWork)->frameReady != 0 && ((MovieWork *)g_MovieMemWork)->drawSprite != 0) {
+        MovieWork *mw = (MovieWork *)g_MovieMemWork;
+        if (mw->frameReady != 0 && mw->drawSprite != 0) {
+            /* Full-screen looping video backdrops (e.g. the Farplane) are 4:3 FMV sprites;
+             * keep them in native 4:3 pillarbox so the video is not stretched in 16:9/21:9. */
+            if (mw->width >= 480 && mw->height >= 200) {
+                ffxWideForce43();
+            }
             sceGsSyncPath(0, 0);
             ch = sceDmaGetChan(2);
-            psm = (((MovieWork *)g_MovieMemWork)->output16 == 0) ? 0 : mode;
+            psm = (mw->output16 == 0) ? 0 : mode;
             pkt = Sg_PacketGetPtr();
-            MovieBuildFramePacket(pkt, g_MovieMemFrameTbp, ((MovieWork *)g_MovieMemWork)->x, ((MovieWork *)g_MovieMemWork)->y, ((MovieWork *)g_MovieMemWork)->width, ((MovieWork *)g_MovieMemWork)->height, psm);
+            MovieBuildFramePacket(pkt, g_MovieMemFrameTbp, mw->x, mw->y, mw->width, mw->height, psm);
             FlushCache(0);
             sceDmaSend(ch, pkt);
             sceGsSyncPath(0, 0);
