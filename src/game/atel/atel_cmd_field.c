@@ -2933,15 +2933,19 @@ int Native_0235_GetAlbhedDicBits(void) {
     return AtelGetAlbhedDicBits();
 }
 
-char *Native_0236_MsgGetText(Actor *a, AtelOpState *op, ScriptCtx *ctx) {
+int Native_0236_MsgGetText(Actor *a, AtelOpState *op, ScriptCtx *ctx) {
     int messageId = AtelPopStackInteger(a, ctx);
+    char *text;
 
 #ifndef FFX_TARGET_JP
     if (TkGetSaveConfigEnglish()) {
-        return Msg_Text1(messageId);
-    }
+        text = Msg_Text1(messageId);
+    } else
 #endif
-    return Msg_Text(messageId);
+    {
+        text = Msg_Text(messageId);
+    }
+    return (int)EE_PUT(text);
 }
 
 int Native_0237_BuildChoiceText(Actor *a, AtelOpState *op, ScriptCtx *ctx) {
@@ -2966,7 +2970,7 @@ int Native_0237_BuildChoiceText(Actor *a, AtelOpState *op, ScriptCtx *ctx) {
     *dstVar.text = 0;
     strcat(dstVar.text, g_AtelChoiceTextPrefixCode);
     for (i = 0; i < count; i++) {
-        char *label = *srcVar.strings;
+        char *label = EE_GET(char *, *srcVar.strings);
         int enabled = (enabledMask >> i) & 1;
 
         srcVar.strings++;

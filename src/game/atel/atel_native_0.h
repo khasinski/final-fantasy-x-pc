@@ -375,7 +375,7 @@ extern int Native_0232_PulseDummyCtrlPending_Poll(Actor *, AtelOpState *);
 extern AtelIntHandler Native_0233_SetMainFrameRatio;
 extern int Native_0234_FlushAlbhedDic(void);
 extern int Native_0235_GetAlbhedDicBits(void);
-extern char *Native_0236_MsgGetText(Actor *, AtelOpState *, ScriptCtx *);
+extern AtelIntHandler Native_0236_MsgGetText;
 extern AtelIntHandler Native_0237_BuildChoiceText;
 extern AtelIntHandler Native_0238_GetEventFlag;
 extern AtelIntHandler Native_0239_SetEventFlag;

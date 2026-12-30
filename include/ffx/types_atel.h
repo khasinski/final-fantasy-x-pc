@@ -992,7 +992,7 @@ typedef union AtelVarRef {
     float *real;
     int *integer;
     char *text;
-    char **strings;
+    EE_PTR(char) *strings;
 } AtelVarRef;
 
 typedef struct T6_LtPt { s16 x; s16 y; s16 z; } T6_LtPt;
