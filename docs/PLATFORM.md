@@ -57,7 +57,7 @@ until the menu closes; no vertical blank happens. The menu looks like the game's
 | Controls | vibration strength, the key and the controller button of each button of the pad, the keys of both sticks |
 | Audio | volume, sound on or off, sound while another window is in front |
 | Game | speed from 1x to 4x if the computer keeps up (the sound gets higher), pause while another window is in front |
-| Disc & Saves | the disc image for the next start, the folder of the memory card |
+| Disc & Saves | the disc image for the next start, the folder of the memory card, the [save editor](../save-editor/README.md) if it lies next to the game |
 
 Changes work at once and go to `settings.ini` in SDL's folder for preferences (`~/Library/Application Support/ffx-pc` on macOS,
 `~/.local/share/ffx-pc` on Linux, `%APPDATA%\ffx-pc` on Windows). Without `--card` the folder `card` next to it is the memory card.

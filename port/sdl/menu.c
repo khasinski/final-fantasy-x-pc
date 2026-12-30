@@ -779,6 +779,52 @@ static void openFolder(const char *path)
     }
 }
 
+/* The save editor of the release lies beside the game or, on macOS, inside its bundle, where the base path is Resources. A build
+ * finds the one built in save-editor. Returns a path to free, or 0. */
+static char *editorPath(void)
+{
+    static const char *const places[] = {
+#ifdef _WIN32
+        "ffx-save-editor.exe", "../save-editor/target/release/ffx-save-editor.exe",
+#else
+        "../Applications/FFX Save Editor.app/Contents/MacOS/ffx-save-editor", "ffx-save-editor",
+        "../save-editor/target/release/ffx-save-editor",
+#endif
+    };
+    const char *base = SDL_GetBasePath();
+    SDL_PathInfo info;
+    char *path = 0;
+    size_t i;
+
+    for (i = 0; base && i < SDL_arraysize(places); i++) {
+        if (SDL_asprintf(&path, "%s%s", base, places[i]) >= 0 && SDL_GetPathInfo(path, &info) && info.type == SDL_PATHTYPE_FILE) {
+            return path;
+        }
+        SDL_free(path);
+        path = 0;
+    }
+    return 0;
+}
+
+static void openEditor(const char *card)
+{
+    char *path = editorPath();
+    const char *args[3];
+    SDL_PropertiesID how = SDL_CreateProperties();
+    SDL_Process *process;
+
+    args[0] = path;
+    args[1] = card;
+    args[2] = 0;
+    SDL_SetPointerProperty(how, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void *)args);
+    SDL_SetBooleanProperty(how, SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN, true);
+    process = path ? SDL_CreateProcessWithProperties(how) : 0;
+    menuStatus(&s_Menu, process ? "The save editor opens in its own window." : SDL_GetError());
+    SDL_DestroyProcess(process);        /* it goes on without the game */
+    SDL_DestroyProperties(how);
+    SDL_free(path);
+}
+
 static void apply(void)
 {
     if (!s_Menu.changed) {
@@ -805,6 +851,12 @@ void sdlMenuRun(SDL_Window *window)
     s_Menu.s.software = !strcmp(ffxRendererName(), "soft") ? 1 : !strcmp(ffxRendererName(), "hw") ? 2 : 0;
     s_Menu.disc = ffxOptions.disc;
     s_Menu.card = ffxOptions.card;
+    {
+        char *editor = editorPath();
+
+        s_Menu.editor = editor != 0;
+        SDL_free(editor);
+    }
     s_Menu.detectedPrompts = sdlGamepadPromptStyle();
     s_Menu.debugDiscMask = ffxDebugDiscMask();
     s_Held = -1;
@@ -824,6 +876,9 @@ void sdlMenuRun(SDL_Window *window)
             break;
         case MENU_WANT_CARD:
             openFolder(s_Menu.card);
+            break;
+        case MENU_WANT_EDITOR:
+            openEditor(s_Menu.card);
             break;
         case MENU_WANT_DEBUG:
             ffxDebugRequest((FfxDebugAction)s_Menu.wantDebug);

@@ -29,7 +29,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
+          - os: macos-15
             name: macOS (SDL3)
             sdl: "ON"
           - os: ubuntu-24.04
@@ -68,12 +68,48 @@ jobs:
           echo "$out" | head -n 5
           echo "$out" | grep -q '^usage: ffx'
 
+  save-editor:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-15]
+    name: save editor (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: save-editor
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libudev-dev pkg-config
+      - run: cargo test --locked
+      - run: cargo build --locked --bins
+
+  x64-alignment:
+    name: x86-64 alignment
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build clang
+      - name: Compare what Clang assumes with the addresses of the game
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_BUILD_TYPE=Release -DFFX_SDL=OFF -DFFX_OVERLAYS=ON
+          python3 tests/check_x64_align.py build
+
   sanitizers:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
+          - os: macos-15
             name: macOS
           - os: ubuntu-24.04
             name: Linux x86-64

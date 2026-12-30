@@ -12,7 +12,7 @@ enum { MENU_DEFAULTS, MENU_RESUME, MENU_QUIT, MENU_ACTIONS };      /* the three 
 typedef enum MenuInput {
     MENU_UP, MENU_DOWN, MENU_LEFT, MENU_RIGHT, MENU_PREVIOUS, MENU_NEXT, MENU_CONFIRM, MENU_BACK, MENU_CLEAR
 } MenuInput;
-enum { MENU_WANT_NOTHING, MENU_WANT_DISC, MENU_WANT_CARD, MENU_WANT_DEBUG, MENU_WANT_QUIT };
+enum { MENU_WANT_NOTHING, MENU_WANT_DISC, MENU_WANT_CARD, MENU_WANT_EDITOR, MENU_WANT_DEBUG, MENU_WANT_QUIT };
 enum { MENU_ROW_SWITCH, MENU_ROW_STEP, MENU_ROW_BIND, MENU_ROW_OPEN };
 
 typedef struct Menu {
@@ -29,6 +29,7 @@ typedef struct Menu {
     int detectedPrompts;        /* PROMPTS_PLAYSTATION / XBOX / NINTENDO / KEYBOARD from active gamepad */
     char status[160];           /* stands in place of the row's help until the next move */
     const char *disc, *card;    /* in use now; card may be 0 */
+    int editor;                 /* the save editor lies next to the game */
 } Menu;
 
 typedef struct MenuRow {

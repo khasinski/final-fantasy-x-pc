@@ -40,6 +40,14 @@ static void moving(void)
     CHECK(m.page == MENU_DISC);
     menuInput(&m, MENU_CONFIRM);
     CHECK(m.want == MENU_WANT_DISC);
+    m.want = MENU_WANT_NOTHING;
+    menuSelect(&m, 2, 0);                  /* the save editor needs a card, and to be there */
+    menuInput(&m, MENU_CONFIRM);
+    CHECK(m.want == MENU_WANT_NOTHING);
+    m.card = "card";
+    m.editor = 1;
+    menuInput(&m, MENU_CONFIRM);
+    CHECK(m.want == MENU_WANT_EDITOR);
 
     menuPage(&m, MENU_AUDIO);
     menuInput(&m, MENU_RIGHT);             /* the volume stops at the ends */

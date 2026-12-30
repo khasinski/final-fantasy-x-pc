@@ -77,13 +77,20 @@ jobs:
           if [ "${{ matrix.target }}" = "linux-x86_64" ]; then
             python3 tests/check_x64_align.py build/ffx
           fi
+      - name: Build the save editor
+        working-directory: save-editor
+        run: |
+          cargo test --release --locked --lib
+          cargo build --release --locked --bins
+          ./target/release/ffx-save-editor presets | grep -q calm-lands
       - name: Package ${{ matrix.target }}
         run: |
           python3 tools/package.py \
             --target "${{ matrix.target }}" \
             --build build \
             --out dist \
-            --version "$RELEASE_VERSION"
+            --version "$RELEASE_VERSION" \
+            --editor save-editor/target/release/ffx-save-editor
           (cd dist && sha256sum "ffx-${{ matrix.target }}-${RELEASE_VERSION}.tar.gz" > "SHA256SUMS-${{ matrix.target }}")
       - uses: actions/upload-artifact@v4
         with:
@@ -170,13 +177,24 @@ jobs:
               print("ERROR: non-system DLL imports:", bad, file=sys.stderr)
               sys.exit(1)
           '
+      - name: Build the save editor
+        shell: pwsh
+        working-directory: save-editor
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static     # no Visual C++ runtime to install
+        run: |
+          cargo test --release --locked --lib
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --release --locked --bins
+          exit $LASTEXITCODE
       - name: Package windows-x86_64
         run: |
           python3 tools/package.py \
             --target windows-x86_64 \
             --build build \
             --out dist \
-            --version "$RELEASE_VERSION"
+            --version "$RELEASE_VERSION" \
+            --editor save-editor/target/release/ffx-save-editor.exe
           (cd dist && sha256sum "ffx-windows-x86_64-${RELEASE_VERSION}.zip" > "SHA256SUMS-windows-x86_64")
       - name: Check extracted Windows archive without MSYS2 on PATH
         shell: pwsh
@@ -189,6 +207,10 @@ jobs:
           $help = & .\ffx.exe --help 2>&1
           if (!($help -match '^usage: ffx')) {
             throw "ffx.exe did not print usage (exit $LASTEXITCODE)"
+          }
+          $presets = & .\ffx-save-editor.exe presets | Out-String
+          if (!($presets -match 'calm-lands')) {
+            throw "ffx-save-editor.exe did not list its presets (exit $LASTEXITCODE)"
           }
           exit 0
       - uses: actions/upload-artifact@v4

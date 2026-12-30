@@ -162,7 +162,7 @@ enum { DEBUG_ACTIONS = sizeof(s_DebugActions) / sizeof(*s_DebugActions) };
 
 /* the order of the rows after s_Controls: indices of Settings.keys */
 static const unsigned char s_Order[PAD_KEYS] = { 12, 14, 15, 13, 6, 5, 7, 4, 2, 3, 0, 1, 11, 8, 9, 10, 22, 23, 20, 21, 18, 19, 16, 17 };
-enum { CONTROLS = sizeof(s_Controls) / sizeof(*s_Controls), DISC_IMAGE = 0, DISC_CARD, DISC_ROWS };
+enum { CONTROLS = sizeof(s_Controls) / sizeof(*s_Controls), DISC_IMAGE = 0, DISC_CARD, DISC_EDITOR, DISC_ROWS };
 
 static const Choice *choices(int page, int *count)
 {
@@ -354,6 +354,12 @@ void menuRow(const Menu *m, int row, MenuRow *r)
         r->kind = MENU_ROW_OPEN;
         r->value = *m->s.disc ? baseName(m->s.disc) : m->disc ? baseName(m->disc) : "Choose...";
         r->help = "Confirm chooses the image that the game starts with.";
+    } else if (row == DISC_EDITOR) {
+        r->label = "Save editor";
+        r->kind = MENU_ROW_OPEN;
+        r->value = !m->editor ? "Not installed" : m->card ? "Open..." : "None";
+        r->help = m->editor ? "Change your saved games. Load a save again to see the changes." :
+                              "Put ffx-save-editor in the folder of the game.";
     } else {
         r->label = "Memory card";
         r->kind = MENU_ROW_OPEN;
@@ -582,6 +588,10 @@ static void confirm(Menu *m)
         }
     } else if (m->row == DISC_IMAGE) {
         m->want = MENU_WANT_DISC;
+    } else if (m->row == DISC_EDITOR) {
+        if (m->editor && m->card) {
+            m->want = MENU_WANT_EDITOR;
+        }
     } else if (m->card) {
         m->want = MENU_WANT_CARD;
     }

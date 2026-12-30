@@ -20,6 +20,7 @@ Targets **macOS (Apple Silicon)**, **Linux (arm64 / x86-64)**, and **Windows (x8
 - **High-Fidelity Audio (`--sound iop --audio-hq`)** — Full PS2 IOP SPU2 sound driver with 32-bit float mixing, cubic resampling, and PS2-accurate reverb, plus a native C sound mode (`--sound native`).
 - **High-Poly Party Models (`--high-poly`)** — Use high-polygon cutscene character models in field and battle with skeletal animation retargeting.
 - **Quality-of-Life & Bugfixes** — Quick Save/Load, periodic autosave, Cutscene Skip, Auto-Battle, Free Camera, Save Sphere Anywhere, live performance HUD, 1x–4x game speed, and optional fixes for original PS2 bugs (`--bugfixes on`).
+- **Save Editor (`save-editor/`)** — Edits party, Sphere Grid, equipment, items and story, travels to any chapter, and copies saves between this port, PCSX2 and the HD Remaster. Opens from **Escape → Disc & Saves**.
 - **ATEL Studio Debugger (`--atel-debug`)** — Built-in remote event-script inspector and live editor (`tools/atel_studio.py`).
 - **Automated Verification** — End-to-end scripted story runs (`smoke`, `save_load`, `game_over`, `gpu_memory`, `atel_debugger`, `spu2`, `graphics`, `menu`, `regions`, and more) covering 19 reloaded memory-card saves through Dream Zanarkand, Baaj, Besaid, S.S. Liki, Kilika, and S.S. Winno.
 
@@ -110,10 +111,13 @@ Build a redistributable bundle (and on macOS, sign with Developer ID and notariz
 
 ```bash
 # Local package
-python3 tools/package.py --target macos-arm64 --build build --version 0.1-alpha
+(cd save-editor && cargo build --release)
+python3 tools/package.py --target macos-arm64 --build build --version 0.1-alpha \
+  --editor save-editor/target/release/ffx-save-editor
 
 # Signed & notarized macOS release
 python3 tools/package.py --target macos-arm64 --build build --version 0.1-alpha \
+  --editor save-editor/target/release/ffx-save-editor \
   --sign-identity "Developer ID Application: Your Name (TEAMID)"
 FFX_NOTARY_PROFILE="your-notarytool-profile" \
   ./tools/release/notarize.sh dist/0.1-alpha/ffx-macos-arm64-0.1-alpha.zip
