@@ -88,6 +88,13 @@ jobs:
           sudo apt-get install -y libudev-dev pkg-config
       - run: cargo test --locked
       - run: cargo build --locked --bins
+      - name: Play a virtual controller
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y python3-evdev "linux-modules-extra-$(uname -r)"
+          sudo modprobe uinput
+          cargo build --locked --example pad
+          sudo /usr/bin/python3 tests/virtual_pad.py target/debug/examples/pad
 
   x64-alignment:
     name: x86-64 alignment
