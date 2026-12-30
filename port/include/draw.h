@@ -38,6 +38,7 @@ typedef struct DrawMap {
     const float *centre, *scale, *fog;
     float bounds[4], tint[4], bias[4];
     u32 animation[4];
+    u8 guardBandReject;
 } DrawMap;
 
 /* Each map node on the disc holds a sequence of compressed triangle groups. */

@@ -823,6 +823,7 @@ static SDL_GPUGraphicsPipeline *getPipeline(u32 key)
             .fill_mode = SDL_GPU_FILLMODE_FILL,
             .cull_mode = (is3d && cullBack) ? SDL_GPU_CULLMODE_FRONT : SDL_GPU_CULLMODE_NONE,
             .front_face = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE,
+            .enable_depth_clip = is3d ? true : false,
         },
         .depth_stencil_state = {
             .compare_op = zOps[ztst],

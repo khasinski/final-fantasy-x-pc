@@ -401,7 +401,7 @@ void drawMapMesh(const void *data, u32 bytes, const DrawMap *map)
 {
     /* Fast path for native GPU renderer (hw): cache static local-space map meshes and
      * transform/clip/fog them directly on the GPU without per-frame CPU projection. */
-    if (frontModule() && frontModule()->drawStaticMap) {
+    if (frontModule() && frontModule()->drawStaticMap && !map->guardBandReject) {
         u64 h = hashMapNode(data, bytes);
         u32 idx = (u32)((uintptr_t)data >> 4 ^ h) & MAP_NODE_CACHE_MASK;
         CachedMapNode *node = &s_MapNodeCache[idx];
