@@ -1624,14 +1624,16 @@ void TkMenuPause(int showMessage)
         done = 0;
         step = -4;
         g_TkMenuFrameCount = ((u8)frameCount ^ 1) & 1;
+        /* Keep widescreen active across the initial TkMenuSwapDBuffDc() as well as the
+         * first swap in the pause loop so the frozen scene never flashes to 4:3 when pausing. */
+        ffxWidePart(FFX_WIDE_SCENE);
+        ffxWidePainted();
         TkMenuSwapDBuffDc(db, g_TkMenuFrameCount);
         SndSoundMuteSet(6, 1);
         MenuMain_SaveFrameBuffer();
         MenuMain_SaveVram7Blocks();
         TkSyncV(0);
         TkSetVibrateOff(1);
-        /* Keep widescreen active across the first TkMenuSwapDBuffDc() in the pause loop
-         * so the frozen scene never flashes to 4:3 for a frame when pausing. */
         ffxWidePart(FFX_WIDE_SCENE);
         ffxWidePainted();
         while (1) {
