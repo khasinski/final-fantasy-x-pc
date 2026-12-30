@@ -35,7 +35,19 @@ float wrapCoord(float coord, uint mode, float size, float invSize, float lo, flo
     }
     float f = coord - floor(coord);
     int c = int(floor(coord));
-    int r = (c & int(lo)) | int(hi);
+    int m = int(lo);
+    int o = int(hi);
+    int r;
+    if (((m + 1) & m) != 0) {
+        int span = m + 1;
+        r = c - (c / span) * span;
+        if (r < 0) {
+            r += span;
+        }
+        r += o;
+    } else {
+        r = (c & m) | o;
+    }
     return (float(r) + f) * invSize;
 }
 
