@@ -21,6 +21,29 @@ else()
 endif()
 message(STATUS "FFX_TARGET: ${FFX_TARGET_LOWER} (${FFX_TARGET_DEFS})")
 
+set(FFX_VERSION "" CACHE STRING "Version string embedded in crash reports (defaults to git describe)")
+set(FFX_RESOLVED_VERSION "${FFX_VERSION}")
+if(NOT FFX_RESOLVED_VERSION)
+  find_package(Git QUIET)
+  if(Git_FOUND)
+    execute_process(
+      COMMAND "${GIT_EXECUTABLE}" describe --tags --always --dirty
+      WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+      OUTPUT_VARIABLE FFX_GIT_DESCRIBE
+      OUTPUT_STRIP_TRAILING_WHITESPACE
+      ERROR_QUIET
+      RESULT_VARIABLE FFX_GIT_RC
+    )
+    if(FFX_GIT_RC EQUAL 0 AND FFX_GIT_DESCRIBE)
+      string(REGEX REPLACE "^v" "" FFX_RESOLVED_VERSION "${FFX_GIT_DESCRIBE}")
+    endif()
+  endif()
+  if(NOT FFX_RESOLVED_VERSION)
+    set(FFX_RESOLVED_VERSION "dev")
+  endif()
+endif()
+message(STATUS "FFX_VERSION: ${FFX_RESOLVED_VERSION}")
+
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Debug)
 endif()
@@ -102,6 +125,7 @@ target_compile_options(ffx PRIVATE -std=gnu11 -fsigned-char -fwrapv -fno-strict-
 target_compile_definitions(ffx PRIVATE ${FFX_TARGET_DEFS})
 target_include_directories(ffx PRIVATE port/data)
 set_source_files_properties(port/platform/libc.c PROPERTIES COMPILE_OPTIONS "${GAME_LIBC}")
+set_source_files_properties(port/platform/main.c PROPERTIES COMPILE_DEFINITIONS "FFX_VERSION=\"${FFX_RESOLVED_VERSION}\"")
 target_link_libraries(ffx PRIVATE game gamedata gamelibm ${OVERLAY_OBJECTS} Threads::Threads)
 if(FFX_OVERLAYS)
   target_compile_definitions(ffx PRIVATE FFX_OVERLAYS)

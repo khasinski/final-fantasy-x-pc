@@ -608,7 +608,11 @@ int main(int argc, char **argv)
     {
         char crashDir[1024], prevReport[1024], scaleText[16];
 
-        ffxCrashInstall("0.1-alpha");
+#ifndef FFX_VERSION
+#define FFX_VERSION "dev"
+#endif
+
+        ffxCrashInstall(FFX_VERSION);
         setupCrashFolder(crashDir, sizeof(crashDir));
         if (crashDir[0]) {
             if (ffxCrashTakePreviousReport(crashDir, prevReport, (unsigned)sizeof(prevReport))) {
