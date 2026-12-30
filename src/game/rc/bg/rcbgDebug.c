@@ -515,7 +515,7 @@ static int rcbgColorNear(u32 a, u32 b)
  * - Semi-transparent atmospheric/dream frames: stretch to full wide width.
  * - Opaque aperture masks (e.g. binoculars): keep 4:3 shape and pad sides with border color.
  * - Maps, titles, and 2D backgrounds: stay untouched in 4:3. */
-static int rcbgWideOverlayMode(const RcbgLayer *v, const RcbgLayerRect *rect)
+static int rcbgOverlayShape(const RcbgLayer *v, const RcbgLayerRect *rect)
 {
     const u8 *px;
     const u32 *pal;
@@ -523,7 +523,7 @@ static int rcbgWideOverlayMode(const RcbgLayer *v, const RcbgLayerRect *rect)
     u32 refL, refR;
     int edgeAlpha, midTransparent = 0;
 
-    if (ffxWide >= 1.0f || !(v->flags & 0x40) || v->depth[0] >= 1.0f) {
+    if (!(v->flags & 0x40) || v->depth[0] >= 1.0f) {
         return RCBG_WIDE_KEEP;
     }
     if (rect->x > 8.0f || rect->x + rect->width < 504.0f || rect->height < 400.0f) {
@@ -1133,9 +1133,12 @@ void rcbgLayerDraw(RcbgLayer *v, int mode)
 /* Full-width 4:3 pre-rendered 2D backgrounds and 2D map screens (RCBG_WIDE_KEEP) cannot fill
  * 16:9/21:9 without leaking 3D skybox, clear-color bars, or out-of-frame 3D objects into the
  * side wings. Render them in crisp native 4:3 so the host cleanly pillarboxes the frame. */
-static void rcbgCheckForce43(const RcbgLayerRect *rect, int wideMode)
+static void rcbgSetWideMode(const RcbgLayer *v, const RcbgLayerRect *rect)
 {
-    if (wideMode == RCBG_WIDE_KEEP && rect->width >= 480.0f && rect->height >= 200.0f) {
+    int shape = rcbgOverlayShape(v, rect);      /* also in a 4:3 frame, or one such frame would keep all later ones */
+
+    s_RcbgWideMode = ffxWide >= 1.0f ? RCBG_WIDE_KEEP : shape;
+    if (shape == RCBG_WIDE_KEEP && rect->width >= 480.0f && rect->height >= 200.0f) {
         ffxWideForce43();
     }
 }
@@ -1228,8 +1231,7 @@ void rcbgLayerDrawUpload(RcbgLayer *v, RcbgScene *pool, RcbgLayerRect *rect)
         q->d.hi = GS_REG_ZBUF_1;
         q++;
     }
-    s_RcbgWideMode = rcbgWideOverlayMode(v, rect);
-    rcbgCheckForce43(rect, s_RcbgWideMode);
+    rcbgSetWideMode(v, rect);
     if (!grid) {
         q = rcbgLayerPackQuad(q, rect, v->depth, pool->roll, pool->projScaleX, pool->projScaleY);
     } else {
@@ -1296,8 +1298,7 @@ void rcbgLayerDrawResident(RcbgLayer *v, RcbgScene *pool, RcbgLayerRect *rect)
     q->d.lo = SCE_GS_SET_TEST(1, 7, 0, 0, 0, 0, 1, 2);
     q->d.hi = GS_REG_TEST_1;
     q++;
-    s_RcbgWideMode = rcbgWideOverlayMode(v, rect);
-    rcbgCheckForce43(rect, s_RcbgWideMode);
+    rcbgSetWideMode(v, rect);
     if (!grid) {
         q = rcbgLayerPackQuad(q, rect, v->depth, pool->roll, pool->projScaleX, pool->projScaleY);
     } else {
