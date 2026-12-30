@@ -40,6 +40,7 @@ PartySlot *MsGetSavePlayerPtr(int id);
 void SndSepPlaySimple(int handle);
 s8 MsBattleGetStatus(void);
 void TkBackupEventJump(SaveData *r);
+void Sg_Blur(int alpha);
 extern int g_MovieMode, g_TkMenuMainActiveMask;
 
 void ffxFeaturesSetBugfixes(int on)
@@ -89,20 +90,30 @@ void ffxCutsceneSkipStop(void)
     }
 }
 
-void ffxCutsceneSkipUpdate(int inBattle, int inMenu, int playerControlled)
+void ffxCutsceneSkipUpdate(int eventId, int inBattle, int inMenu, int playerControlled)
 {
     static int s_WasActive = 0;
+    static int s_LastEvent = -1;
 
     if (!ffxFeatures.cutsceneSkip) {
         ffxCutsceneSkipActive = 0;
-    } else if (ffxCutsceneSkipActive && (inBattle || inMenu || playerControlled)) {
-        ffxCutsceneSkipActive = 0;
-        ffxLog("cutscene skip: finished");
+    } else if (ffxCutsceneSkipActive) {
+        if (s_LastEvent >= 0 && eventId != s_LastEvent) {
+            Sg_Blur(0);
+        }
+        if (inBattle || inMenu || playerControlled) {
+            ffxCutsceneSkipActive = 0;
+            ffxLog("cutscene skip: finished");
+        }
     }
     if (s_WasActive && !ffxCutsceneSkipActive) {
         AtelCloseUnwaitedSubtitles();
+        if (playerControlled) {
+            Sg_Blur(0);
+        }
     }
     s_WasActive = ffxCutsceneSkipActive;
+    s_LastEvent = eventId;
 }
 
 static int writeBackupSave(const char *filename, SaveData *save, int slot, char *finalPath, size_t finalSize)

@@ -254,6 +254,9 @@ def test_cutscene_skip_closes_subtitles(ffx, disc, tmp):
         time.sleep(0.05)
     assert st.get("vsync", 0) >= 5600, f"Besaid skip did not reach vsync 5600 (got {st})"
     open_wins = st.get("open_message_windows", -1)
+    blur = st.get("blur", -1)
+    filter_mask = st.get("filter_mask", -1)
+    focus_enable = st.get("focus_enable", -1)
     rpc(s, {"cmd": "stop_game"})
     s.close()
     _, err = p.communicate(timeout=20)
@@ -261,7 +264,10 @@ def test_cutscene_skip_closes_subtitles(ffx, disc, tmp):
     assert "Whoa-ho!" in err, f"expected Besaid 'Whoa-ho!' subtitle during skip:\n{err[-1000:]}"
     assert "cutscene skip: finished" in err, f"cutscene skip never finished:\n{err[-1000:]}"
     assert open_wins == 0, f"leftover message window(s) still open after cutscene skip: {open_wins}"
-    print("PASS: cutscene skip closes voice subtitles (Besaid 'Whoa-ho!', open_message_windows=0)")
+    assert blur == 0 and filter_mask == 0 and focus_enable == 0, (
+        f"leftover screen effect after cutscene skip: blur={blur} filter_mask={filter_mask} focus={focus_enable}"
+    )
+    print("PASS: cutscene skip closes voice subtitles & clears screen effects (Besaid 'Whoa-ho!')")
 
 
 def main():

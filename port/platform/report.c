@@ -147,7 +147,7 @@ void ffxWatchGame(void)
         ffxCrashBattleStatus = battle;
         ffxCrashMovieMode = movie;
         ffxCrashMenuMode = inMenu ? g_TkMenuMainMode : 0;
-        ffxCutsceneSkipUpdate(battle == 1, inMenu, Sg_GetPlayer() != 0);
+        ffxCutsceneSkipUpdate(save->location.eventId, battle == 1, inMenu, Sg_GetPlayer() != 0);
         ffxAutosaveUpdate(save->location.eventId, save->location.map, battle == 1, movie != 0, inMenu);
         ffxQuickSaveUpdate(save->location.eventId, save->location.map, battle == 1, movie != 0, inMenu);
         ffxSaveSphereUpdate(save->location.eventId, save->location.map, battle == 1, movie != 0, inMenu);

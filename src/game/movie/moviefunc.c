@@ -1359,6 +1359,9 @@ int Native_b001_MovieWait_Poll(int unused, int *finished)
             if (ffxCutsceneSkipActive && g_MovieReady != 0) {
                 g_MovieFrameNo = g_MovieWork->totalFrames + 1;
                 MovieStopAndRelease();
+                if (g_MovieSavedRenderStatus & YI_RENDER_SCREEN_EFFECT) {
+                    yiRenderEnable(YI_RENDER_SCREEN_EFFECT);
+                }
                 return ATEL_POLL_DONE | ATEL_POLL_CONTINUE;
             }
             if (g_MovieWork->flags & MOVIE_FLAG_FINISHED) {

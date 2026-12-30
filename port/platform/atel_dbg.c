@@ -576,6 +576,9 @@ static void cmd_status(long id)
     int activeCtrls = 0;
     int totalWorkers = 0;
     int bpCount = 0;
+    extern s16 Sg_GetBlur(void);
+    extern s32 Sg_GetFocusEnable(void);
+    extern s16 g_SgFilterActiveMask;
     int openMsgWindows = 0;
     for (int i = 0; i < TO_MESSAGE_SLOTS; i++) {
         const MessageWindowSet *mw = g_TOMessageWindows[i];
@@ -604,6 +607,7 @@ static void cmd_status(long id)
                "\"story_progress\":%d,\"battle_status\":%d,\"movie_mode\":%d,\"menu_mode\":%d,"
                "\"paused\":%s,\"pause_reason\":\"%s\",\"trace\":%s,\"bp_count\":%d,"
                "\"active_controllers\":%d,\"total_workers\":%d,\"open_message_windows\":%d,"
+               "\"blur\":%d,\"filter_mask\":%d,\"focus_enable\":%d,"
                "\"cur_ctrl\":%d,\"cur_worker\":%d,\"cur_pc\":%d,\"cur_op\":%d,\"cur_arg\":%d}",
                ffxVsyncCount, ffxFrameCount,
                save ? (int)save->location.eventId : -1,
@@ -613,6 +617,7 @@ static void cmd_status(long id)
                s_paused ? "true" : "false", s_pauseReason,
                s_trace ? "true" : "false", bpCount,
                activeCtrls, totalWorkers, openMsgWindows,
+               (int)Sg_GetBlur(), (int)g_SgFilterActiveMask, (int)Sg_GetFocusEnable(),
                s_curCtrl, s_curWorker, s_curPc, s_curOp, s_curArg);
     send_line(sb.data);
     sb_free(&sb);
