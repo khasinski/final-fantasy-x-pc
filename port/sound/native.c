@@ -70,16 +70,23 @@ static void spuSetVoiceReg(int core, int v, int reg, u16 val)
     spuWriteCore(core, (u32)v * 16 + (u32)reg * 2, val);
 }
 
+static void spuSetVoiceLoop(int core, int v, u32 lsaByte)
+{
+    u32 base = R_ADDRESSES + (u32)v * 12;
+    u32 lsa = (lsaByte >> 1) & 0xFFFFFu;
+
+    spuWriteCore(core, base + 4, (u16)(lsa >> 16));
+    spuWriteCore(core, base + 6, (u16)(lsa & 0xFFFF));
+}
+
 static void spuSetVoiceAddr(int core, int v, u32 ssaByte, u32 lsaByte)
 {
     u32 base = R_ADDRESSES + (u32)v * 12;
     u32 ssa = (ssaByte >> 1) & 0xFFFFFu;
-    u32 lsa = (lsaByte >> 1) & 0xFFFFFu;
 
     spuWriteCore(core, base + 0, (u16)(ssa >> 16));
     spuWriteCore(core, base + 2, (u16)(ssa & 0xFFFF));
-    spuWriteCore(core, base + 4, (u16)(lsa >> 16));
-    spuWriteCore(core, base + 6, (u16)(lsa & 0xFFFF));
+    spuSetVoiceLoop(core, v, lsaByte);
 }
 
 static void spuKeyOn(int core, u32 mask)
@@ -629,12 +636,20 @@ static void trackNoteOn(SeqTrack *t, int masterVol, int muted)
     pitch = calcSpuPitch(t->lastNote, tone.pitchOff, t->transpose, t->detune, t->pitchBend, t->bendRange);
     adsr = (tone.adsr & ~t->adsrMask) | (t->adsrVal & t->adsrMask);
     t->lastToneVol = tone.vol;
-    spuSetVoiceAddr(t->core, v, t->bank->spuAddr + tone.ssa, t->bank->spuAddr + tone.lsa);
-    spuSetVoiceReg(t->core, v, 2, pitch);
-    spuSetVoiceReg(t->core, v, 3, (u16)(adsr & 0xFFFFu));
-    spuSetVoiceReg(t->core, v, 4, (u16)(adsr >> 16));
-    applyVoiceVol(t->core, v, t->lastVel, tone.vol, tone.pan, t->vol >> 12, t->exp >> 12, masterVol, t->pan >> 12, muted);
-    spuKeyOn(t->core, 1u << v);
+    {
+        u32 ssaByte = t->bank->spuAddr + tone.ssa;
+        u32 lsaByte = ssaByte + tone.lsa;
+
+        spuSetVoiceAddr(t->core, v, ssaByte, lsaByte);
+        spuSetVoiceReg(t->core, v, 2, pitch);
+        spuSetVoiceReg(t->core, v, 3, (u16)(adsr & 0xFFFFu));
+        spuSetVoiceReg(t->core, v, 4, (u16)(adsr >> 16));
+        applyVoiceVol(t->core, v, t->lastVel, tone.vol, tone.pan, t->vol >> 12, t->exp >> 12, masterVol, t->pan >> 12, muted);
+        spuKeyOn(t->core, 1u << v);
+        if (tone.lsa != 0) {
+            spuSetVoiceLoop(t->core, v, lsaByte);
+        }
+    }
 }
 
 static void trackNoteOff(SeqTrack *t)
