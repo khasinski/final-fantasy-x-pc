@@ -1116,10 +1116,17 @@ void TkMenuDrawAll(void)
         color0 = 0x80000000;
         color1 = 0x80000000;
     }
+    if (g_TkMenuAbmActive == 0) {
+        ffxWidePart(FFX_WIDE_SCENE);
+        ffxWidePainted();
+    }
     TkMenuDrawRect(0, 0, MENU_SCREEN_W, MENU_SCREEN_H, color0, color1);
     index = 0;
     TkMenuDrawKick();
     TkVU1SyncPath();
+    if (g_TkMenuAbmActive == 0) {
+        ffxWidePart(FFX_WIDE_WINDOWS);
+    }
     TkMenuDrawLayer(0);
     entry = g_TkMenuMainMenus;
     do {
@@ -1512,31 +1519,37 @@ void TkMenuMainLoop(int mode)
         TOTransTextureMenu();
 #endif
         {
-            int wideMenuFade = (g_TkMn2MainFrameRatio != 0 && openMode != TK_MENU_MODE_BTL_END && g_TkMenuAbmActive == 0);
-            if (wideMenuFade) {
-                ffxWidePart(FFX_WIDE_SCENE);
-                ffxWidePainted();
-                ffxWidePart(FFX_WIDE_WINDOWS);
-            }
             TkMenuDrawAll();
             TkMenuDraw();
             if (g_TkMenuMainActiveMask & (1 << TK_MENU_MAIN)) {
                 TkVU1SyncPath();
-                TOMenuOpenPktBuffTmp();
-                TODrawScissorXYWH(0, 0, MENU_SCREEN_W - 1, MENU_SCREEN_H - 1);
                 if (TkMenuGetDrawShadeRatio() != 0) {
                     u32 color = (u32)g_TkMenuDrawShadeRatio << 24;
+                    if (g_TkMenuAbmActive == 0) {
+                        ffxWidePart(FFX_WIDE_SCENE);
+                        ffxWidePainted();
+                    }
+                    TOMenuOpenPktBuffTmp();
+                    TODrawScissorXYWH(0, 0, MENU_SCREEN_W - 1, MENU_SCREEN_H - 1);
                     TODrawBoxXYWHC2(0, 0, MENU_SCREEN_W, MENU_SCREEN_H, color, color);
+                    TOMenuDrawKickTmp();
+                    TkVU1SyncPath();
+                    if (g_TkMenuAbmActive == 0) {
+                        ffxWidePart(FFX_WIDE_WINDOWS);
+                    }
+                } else {
+                    TOMenuOpenPktBuffTmp();
+                    TODrawScissorXYWH(0, 0, MENU_SCREEN_W - 1, MENU_SCREEN_H - 1);
+                    TOMenuDrawKickTmp();
+                    TkVU1SyncPath();
                 }
-                TOMenuDrawKickTmp();
-                TkVU1SyncPath();
             }
             TODrawMessageWindowForMenu();
             TODapsDraw();
             TkMenuDrawKick();
             TkMenuDrawKick();
             if (g_TkMn2MainFrameRatio != 0 && openMode != TK_MENU_MODE_BTL_END) {
-                if (wideMenuFade) {
+                if (g_TkMenuAbmActive == 0) {
                     ffxWidePart(FFX_WIDE_SCENE);
                     ffxWidePainted();
                 }
