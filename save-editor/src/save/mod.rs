@@ -1,7 +1,10 @@
 //! Final Fantasy X SaveFile (0x64F8 = 25,848 bytes) parser, editor, and serializer.
 //! Byte offsets are verified directly against `include/ffx/types_save.h` and `src/game/menu/tk/tk_save.c`.
 
+pub mod names;
 pub mod text;
+
+pub use names::{ABILITIES, AREAS, EVENTS, ITEMS, KEY_ITEMS};
 
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
@@ -12,7 +15,10 @@ pub const SAVE_FILE_SIZE: usize = SAVE_SUMMARY_SIZE + SAVE_DATA_SIZE; // 0x64F8 
 
 // Offsets inside SaveData (add SAVE_SUMMARY_SIZE = 0x40 for file offsets)
 pub const OFF_LOCATION: usize = 0x0000;
+pub const OFF_RESUME: usize = 0x00B8; // u16 entry, u16 event: where a loaded game goes on
 pub const OFF_PLAY_SECONDS: usize = 0x00BC;
+pub const OFF_SNAPSHOT: usize = 0x00C0; // the location again, with the entries as halfwords
+pub const OFF_HAS_AREA_OVERRIDE: usize = 0x00D6;
 pub const OFF_STORY_PROGRESS: usize = 0x0BEC; // eventVars.fields.storyProgress
 pub const OFF_SPHERE_GRID: usize = 0x21EC;
 pub const OFF_MENU_OPTIONS: usize = 0x3D0C;
@@ -31,7 +37,8 @@ pub const OFF_KEY_ITEMS: usize = 0x448C; // 8 * u16
 pub const OFF_EQUIPMENT: usize = 0x449C; // 200 * 0x16
 pub const OFF_PARTY_SLOTS: usize = 0x55CC; // 18 * 0x94
 pub const OFF_COMMAND_USE: usize = 0x6034; // 18 * 44
-pub const OFF_NAMES: usize = 0x634C; // packed NUL-terminated strings
+pub const OFF_NAMES: usize = 0x634C; // 18 * 20 bytes, NUL-terminated
+pub const NAME_STRIDE: usize = 20;
 pub const OFF_CHECKSUM: usize = 0x64B4; // u32
 
 pub const PARTY_SLOT_STRIDE: usize = 0x94;
@@ -39,6 +46,13 @@ pub const PARTY_SLOT_COUNT: usize = 18;
 pub const EQUIPMENT_STRIDE: usize = 0x16;
 pub const EQUIPMENT_COUNT: usize = 200;
 pub const ITEM_SLOT_COUNT: usize = 256;
+pub const ITEM_BASE: u16 = 0x2000;
+pub const ABILITY_BASE: u16 = 0x8000;
+pub const ITEM_STACK_MAX: u8 = 99;
+/// An unused item slot or ability place.
+pub const SLOT_EMPTY: u16 = 0x00FF;
+/// Bit of the first Al Bhed primer in the key item field.
+const FIRST_PRIMER_KEY: usize = 4;
 
 pub const CHARACTER_NAMES: [&str; 18] = [
     "Tidus",
@@ -219,6 +233,31 @@ impl PartyMember {
     pub fn has_joined(&self) -> bool {
         (self.party_flags & 0x10) != 0
     }
+
+    /// The game computes a stat from its base, the Sphere Grid and the equipment each time a save is loaded, so a
+    /// new value has to go into the base. It cannot get lower than what the grid and the equipment add.
+    pub fn set_stat(&mut self, i: usize, value: u8) {
+        let base = self.base_stats[i] as i32 + value as i32 - self.stats[i] as i32;
+        let base = base.clamp(0, 255);
+        self.stats[i] = (self.stats[i] as i32 + base - self.base_stats[i] as i32).clamp(0, 255) as u8;
+        self.base_stats[i] = base as u8;
+    }
+
+    /// Sets the full HP and fills them up.
+    pub fn set_full_hp(&mut self, value: i32) {
+        let base = (self.base_hp + value - self.max_hp).max(0);
+        self.max_hp += base - self.base_hp;
+        self.base_hp = base;
+        self.hp = self.max_hp;
+    }
+
+    /// Sets the full MP and fills them up.
+    pub fn set_full_mp(&mut self, value: i32) {
+        let base = (self.base_mp + value - self.max_mp).max(0);
+        self.max_mp += base - self.base_mp;
+        self.base_mp = base;
+        self.mp = self.max_mp;
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -359,6 +398,13 @@ impl FfxSave {
     pub fn sequence(&self) -> u32 {
         self.rd_u32(0x00)
     }
+    /// Tells a save with a wrong checksum from a file that is no save at all.
+    pub fn plausible(&self) -> bool {
+        self.raw[0x1D] == 1
+            && (0..=999_999_999).contains(&self.gil())
+            && (1..=99_999).contains(&self.party_member(0).max_hp)
+            && (self.location().area as usize) < AREAS.len()
+    }
     pub fn slot(&self) -> u8 {
         self.raw[0x04]
     }
@@ -367,12 +413,28 @@ impl FfxSave {
     }
 
     pub fn tidus_name(&self) -> String {
-        text::decode_ffx_string(&self.raw[0x20..0x40])
+        self.character_name(0)
     }
+
+    /// The game reads the name from the save data; the copy in the summary is for the list of saves.
     pub fn set_tidus_name(&mut self, name: &str) {
-        let enc = text::encode_ffx_string(name, 0x20);
+        self.set_character_name(0, name);
+        let enc = text::encode_ffx_string(name, NAME_STRIDE);
         self.raw[0x20..0x40].fill(0);
         self.raw[0x20..0x20 + enc.len()].copy_from_slice(&enc);
+    }
+
+    /// Names of the seven characters, Seymour and the ten aeons.
+    pub fn character_name(&self, id: usize) -> String {
+        let at = SAVE_SUMMARY_SIZE + OFF_NAMES + id * NAME_STRIDE;
+        text::decode_ffx_string(&self.raw[at..at + NAME_STRIDE])
+    }
+
+    pub fn set_character_name(&mut self, id: usize, name: &str) {
+        let at = SAVE_SUMMARY_SIZE + OFF_NAMES + id * NAME_STRIDE;
+        let enc = text::encode_ffx_string(name, NAME_STRIDE);
+        self.raw[at..at + NAME_STRIDE].fill(0);
+        self.raw[at..at + enc.len()].copy_from_slice(&enc);
     }
 
     pub fn play_seconds(&self) -> i32 {
@@ -404,6 +466,21 @@ impl FfxSave {
     }
     pub fn set_al_bhed_flags(&mut self, mask: u32) {
         self.wr_u32(SAVE_SUMMARY_SIZE + OFF_ALBHED_FLAGS, mask & 0x03FF_FFFF);
+        for i in 0..26 {
+            self.set_key_item(FIRST_PRIMER_KEY + i, mask & (1 << i) != 0);
+        }
+    }
+
+    pub fn key_item(&self, id: usize) -> bool {
+        self.raw[SAVE_SUMMARY_SIZE + OFF_KEY_ITEMS + id / 8] & (1 << (id % 8)) != 0
+    }
+    pub fn set_key_item(&mut self, id: usize, have: bool) {
+        let byte = &mut self.raw[SAVE_SUMMARY_SIZE + OFF_KEY_ITEMS + id / 8];
+        if have {
+            *byte |= 1 << (id % 8);
+        } else {
+            *byte &= !(1 << (id % 8));
+        }
     }
 
     pub fn menu_options(&self) -> u32 {
@@ -535,6 +612,27 @@ impl FfxSave {
         self.raw[SAVE_SUMMARY_SIZE + OFF_ITEM_COUNTS + slot] = count;
     }
 
+    /// How many of an item the party carries.
+    pub fn item_count(&self, id: u16) -> u8 {
+        (0..ITEM_SLOT_COUNT)
+            .map(|slot| self.item(slot))
+            .find(|it| it.id == id && it.count > 0)
+            .map_or(0, |it| it.count)
+    }
+
+    /// Sets the number of an item the way the game does: in its slot, else in the first empty one.
+    pub fn set_item_count(&mut self, id: u16, count: u8) {
+        let count = count.min(ITEM_STACK_MAX);
+        let slot = (0..ITEM_SLOT_COUNT)
+            .find(|&s| self.item(s).id == id && self.item(s).count > 0)
+            .or_else(|| (0..ITEM_SLOT_COUNT).find(|&s| self.item(s).id == 0 || self.item(s).count == 0));
+        match slot {
+            Some(slot) if count > 0 => self.set_item(slot, id, count),
+            Some(slot) if self.item(slot).id == id => self.set_item(slot, SLOT_EMPTY, 0),
+            _ => {}
+        }
+    }
+
     // --- Equipment ---
     pub fn equipment(&self, index: usize) -> EquipmentSlot {
         let base = SAVE_SUMMARY_SIZE + OFF_EQUIPMENT + index * EQUIPMENT_STRIDE;
@@ -597,27 +695,39 @@ impl FfxSave {
     pub fn max_party(&mut self) {
         self.set_gil(99_999_999);
         for id in 0..7 {
-            let mut m = self.party_member(id);
-            m.hp = 9999;
-            m.max_hp = 9999;
-            m.base_hp = 9999;
-            m.mp = 999;
-            m.max_mp = 999;
-            m.base_mp = 999;
-            m.stats = [255; 8];
-            m.base_stats = [255; 8];
-            m.sphere_levels = 99;
-            m.overdrive = m.overdrive_max.max(100);
-            m.overdrive_max = m.overdrive_max.max(100);
-            m.learned_mode_mask = 0x1FFFF;
-            self.set_party_member(&m);
+            self.max_member(id);
         }
     }
 
+    /// Full strength for one character.
+    pub fn max_member(&mut self, id: usize) {
+        let mut m = self.party_member(id);
+        m.hp = 9999;
+        m.max_hp = 9999;
+        m.base_hp = 9999;
+        m.mp = 999;
+        m.max_mp = 999;
+        m.base_mp = 999;
+        m.stats = [255; 8];
+        m.base_stats = [255; 8];
+        m.sphere_levels = 99;
+        m.overdrive_max = m.overdrive_max.max(100);
+        m.overdrive = m.overdrive_max;
+        m.learned_mode_mask = 0x1FFFF;
+        self.set_party_member(&m);
+    }
+
+    /// 99 of each consumable (the first 64 items), without touching what else is carried.
     pub fn fill_common_items(&mut self) {
-        // Fill first 64 slots with useful items (0x2000..0x203F) x99
         for i in 0..64 {
-            self.set_item(i, 0x2000 + i as u16, 99);
+            self.set_item_count(ITEM_BASE + i, ITEM_STACK_MAX);
+        }
+    }
+
+    /// 99 of every item in the game.
+    pub fn fill_all_items(&mut self) {
+        for i in 0..ITEMS.len() as u16 {
+            self.set_item_count(ITEM_BASE + i, ITEM_STACK_MAX);
         }
     }
 
@@ -625,15 +735,32 @@ impl FfxSave {
         self.set_al_bhed_flags(0x03FF_FFFF);
     }
 
+    /// Moves the save to another event. After loading, the game goes on at the event in `resume` and takes the
+    /// map from the snapshot, so changing the location alone has no effect.
+    pub fn go_to(&mut self, event_id: u16, map: u16, entry: u8, area: u16) {
+        self.set_location(&SaveLocation {
+            event_id,
+            previous_event_id: event_id,
+            map,
+            previous_map: map,
+            map_param: 0,
+            previous_map_param: 0,
+            entry,
+            previous_entry: 0,
+            area,
+        });
+        let resume = SAVE_SUMMARY_SIZE + OFF_RESUME;
+        self.wr_u16(resume, entry as u16);
+        self.wr_u16(resume + 2, event_id);
+        let snapshot = SAVE_SUMMARY_SIZE + OFF_SNAPSHOT;
+        for (i, v) in [event_id, event_id, map, map, 0, 0, entry as u16, 0].into_iter().enumerate() {
+            self.wr_u16(snapshot + i * 2, v);
+        }
+        self.raw[SAVE_SUMMARY_SIZE + OFF_HAS_AREA_OVERRIDE] = 0;
+    }
+
     pub fn apply_warp_preset(&mut self, preset: &ChapterPreset) {
-        let mut loc = self.location();
-        loc.previous_event_id = loc.event_id;
-        loc.previous_map = loc.map;
-        loc.event_id = preset.event_id;
-        loc.map = preset.map_id;
-        loc.entry = preset.entry;
-        loc.area = preset.area_id;
-        self.set_location(&loc);
+        self.go_to(preset.event_id, preset.map_id, preset.entry, preset.area_id);
         if let Some(sp) = preset.story_progress {
             self.set_story_progress(sp);
         }
@@ -697,33 +824,33 @@ pub struct ChapterPreset {
     pub story_progress: Option<u16>,
 }
 
-/// Curated chapter / notorious-scene warp presets for rapid testing & playthroughs.
+/// Places to start from. Each was loaded in the game: the event, its map and the place name belong together.
 pub const CHAPTER_PRESETS: &[ChapterPreset] = &[
-    ChapterPreset { id: "zanarkand-intro", label: "Dream Zanarkand (Overpass)", event_id: 132, map_id: 132, entry: 0, area_id: 1, story_progress: Some(5) },
-    ChapterPreset { id: "baaj-ruins", label: "Baaj Temple (Submerged Ruins)", event_id: 48, map_id: 48, entry: 0, area_id: 19, story_progress: Some(42) },
-    ChapterPreset { id: "besaid-beach", label: "Besaid Island (Beach)", event_id: 19, map_id: 19, entry: 0, area_id: 327, story_progress: Some(110) },
-    ChapterPreset { id: "besaid-village", label: "Besaid Village", event_id: 17, map_id: 17, entry: 0, area_id: 327, story_progress: Some(120) },
-    ChapterPreset { id: "besaid-cloister", label: "Besaid Cloister of Trials", event_id: 122, map_id: 122, entry: 0, area_id: 327, story_progress: Some(165) },
-    ChapterPreset { id: "ss-liki", label: "S.S. Liki (Deck)", event_id: 61, map_id: 61, entry: 0, area_id: 332, story_progress: Some(230) },
-    ChapterPreset { id: "kilika-port", label: "Kilika Port", event_id: 43, map_id: 43, entry: 0, area_id: 333, story_progress: Some(290) },
-    ChapterPreset { id: "kilika-woods", label: "Kilika Woods", event_id: 18, map_id: 18, entry: 0, area_id: 334, story_progress: Some(330) },
-    ChapterPreset { id: "luca-stadium", label: "Luca Stadium / Plaza", event_id: 77, map_id: 77, entry: 0, area_id: 339, story_progress: Some(460) },
-    ChapterPreset { id: "miihen-highroad", label: "Mi'ihen Highroad", event_id: 95, map_id: 95, entry: 0, area_id: 342, story_progress: Some(710) },
-    ChapterPreset { id: "mushroom-rock", label: "Mushroom Rock Road", event_id: 79, map_id: 79, entry: 0, area_id: 345, story_progress: Some(810) },
-    ChapterPreset { id: "djose-highroad", label: "Djose Highroad", event_id: 93, map_id: 93, entry: 0, area_id: 347, story_progress: Some(980) },
-    ChapterPreset { id: "moonflow", label: "Moonflow (South Wharf)", event_id: 75, map_id: 75, entry: 0, area_id: 350, story_progress: Some(1080) },
-    ChapterPreset { id: "guadosalam", label: "Guadosalam", event_id: 135, map_id: 135, entry: 0, area_id: 352, story_progress: Some(1210) },
-    ChapterPreset { id: "farplane", label: "The Farplane", event_id: 141, map_id: 141, entry: 0, area_id: 353, story_progress: Some(1280) },
-    ChapterPreset { id: "thunder-plains", label: "Thunder Plains (South)", event_id: 140, map_id: 140, entry: 0, area_id: 354, story_progress: Some(1400) },
-    ChapterPreset { id: "macalania-woods", label: "Macalania Woods", event_id: 110, map_id: 110, entry: 0, area_id: 356, story_progress: Some(1500) },
-    ChapterPreset { id: "macalania-lake", label: "Lake Macalania", event_id: 164, map_id: 164, entry: 0, area_id: 357, story_progress: Some(1580) },
-    ChapterPreset { id: "bikanel-desert", label: "Sanubia Desert (Bikanel)", event_id: 129, map_id: 129, entry: 0, area_id: 360, story_progress: Some(1760) },
-    ChapterPreset { id: "airship-bridge", label: "Fahrenheit Airship (Bridge)", event_id: 194, map_id: 194, entry: 0, area_id: 363, story_progress: Some(2000) },
-    ChapterPreset { id: "bevelle-bridge", label: "Bevelle (Highbridge)", event_id: 208, map_id: 208, entry: 0, area_id: 365, story_progress: Some(2200) },
-    ChapterPreset { id: "calm-lands", label: "Calm Lands", event_id: 223, map_id: 223, entry: 0, area_id: 368, story_progress: Some(2440) },
-    ChapterPreset { id: "mt-gagazet", label: "Mt. Gagazet (Mountain Trail)", event_id: 244, map_id: 244, entry: 0, area_id: 371, story_progress: Some(2600) },
-    ChapterPreset { id: "zanarkand-ruins", label: "Zanarkand Ruins", event_id: 132, map_id: 225, entry: 0, area_id: 375, story_progress: Some(2850) },
-    ChapterPreset { id: "inside-sin", label: "Inside Sin (Sea of Sorrow)", event_id: 203, map_id: 203, entry: 0, area_id: 378, story_progress: Some(3100) },
+    ChapterPreset { id: "zanarkand-intro", label: "Dream Zanarkand (Overpass)", event_id: 389, map_id: 18, entry: 0, area_id: 332, story_progress: Some(16) },
+    ChapterPreset { id: "baaj-ruins", label: "Baaj Temple (Submerged Ruins)", event_id: 48, map_id: 30, entry: 0, area_id: 9, story_progress: Some(42) },
+    ChapterPreset { id: "besaid-beach", label: "Besaid Island (Beach)", event_id: 19, map_id: 66, entry: 1, area_id: 28, story_progress: Some(110) },
+    ChapterPreset { id: "besaid-village", label: "Besaid Village", event_id: 17, map_id: 75, entry: 0, area_id: 35, story_progress: Some(120) },
+    ChapterPreset { id: "besaid-cloister", label: "Besaid Cloister of Trials", event_id: 122, map_id: 86, entry: 0, area_id: 44, story_progress: Some(165) },
+    ChapterPreset { id: "ss-liki", label: "S.S. Liki (Deck)", event_id: 61, map_id: 97, entry: 0, area_id: 51, story_progress: Some(230) },
+    ChapterPreset { id: "kilika-port", label: "Kilika Port", event_id: 43, map_id: 116, entry: 0, area_id: 60, story_progress: Some(290) },
+    ChapterPreset { id: "kilika-woods", label: "Kilika Woods", event_id: 18, map_id: 131, entry: 0, area_id: 70, story_progress: Some(330) },
+    ChapterPreset { id: "luca-stadium", label: "Luca (Harbour Bridge)", event_id: 77, map_id: 183, entry: 0, area_id: 110, story_progress: Some(460) },
+    ChapterPreset { id: "miihen-highroad", label: "Mi'ihen Highroad", event_id: 95, map_id: 210, entry: 0, area_id: 117, story_progress: Some(710) },
+    ChapterPreset { id: "mushroom-rock", label: "Mushroom Rock Road", event_id: 79, map_id: 220, entry: 0, area_id: 128, story_progress: Some(810) },
+    ChapterPreset { id: "djose-highroad", label: "Djose Highroad", event_id: 93, map_id: 224, entry: 0, area_id: 132, story_progress: Some(980) },
+    ChapterPreset { id: "moonflow", label: "Moonflow (South Bank)", event_id: 75, map_id: 245, entry: 0, area_id: 148, story_progress: Some(1080) },
+    ChapterPreset { id: "guadosalam", label: "Guadosalam", event_id: 135, map_id: 265, entry: 0, area_id: 164, story_progress: Some(1210) },
+    ChapterPreset { id: "farplane", label: "The Farplane", event_id: 193, map_id: 281, entry: 0, area_id: 178, story_progress: Some(1280) },
+    ChapterPreset { id: "thunder-plains", label: "Thunder Plains (South)", event_id: 140, map_id: 300, entry: 0, area_id: 179, story_progress: Some(1400) },
+    ChapterPreset { id: "macalania-woods", label: "Macalania Woods", event_id: 110, map_id: 310, entry: 0, area_id: 188, story_progress: Some(1500) },
+    ChapterPreset { id: "macalania-lake", label: "Lake Macalania (Agency)", event_id: 164, map_id: 330, entry: 0, area_id: 202, story_progress: Some(1580) },
+    ChapterPreset { id: "bikanel-desert", label: "Sanubia Desert (Bikanel)", event_id: 129, map_id: 350, entry: 0, area_id: 214, story_progress: Some(1760) },
+    ChapterPreset { id: "airship-bridge", label: "Fahrenheit Airship (Bridge)", event_id: 194, map_id: 388, entry: 0, area_id: 235, story_progress: Some(2000) },
+    ChapterPreset { id: "bevelle-bridge", label: "Bevelle (Main Gate)", event_id: 208, map_id: 406, entry: 0, area_id: 246, story_progress: Some(2200) },
+    ChapterPreset { id: "calm-lands", label: "Calm Lands", event_id: 223, map_id: 425, entry: 0, area_id: 265, story_progress: Some(2440) },
+    ChapterPreset { id: "mt-gagazet", label: "Mt. Gagazet (Mountain Trail)", event_id: 244, map_id: 486, entry: 0, area_id: 279, story_progress: Some(2600) },
+    ChapterPreset { id: "zanarkand-ruins", label: "Zanarkand Ruins", event_id: 313, map_id: 501, entry: 0, area_id: 7, story_progress: Some(2850) },
+    ChapterPreset { id: "inside-sin", label: "Inside Sin (Sea of Sorrow)", event_id: 203, map_id: 582, entry: 0, area_id: 309, story_progress: Some(3100) },
 ];
 
 pub fn find_preset(id: &str) -> Option<&'static ChapterPreset> {
@@ -733,72 +860,23 @@ pub fn find_preset(id: &str) -> Option<&'static ChapterPreset> {
 }
 
 pub fn item_name(id: u16) -> &'static str {
-    match id {
-        0x2000 => "Potion",
-        0x2001 => "Hi-Potion",
-        0x2002 => "X-Potion",
-        0x2003 => "Mega-Potion",
-        0x2004 => "Ether",
-        0x2005 => "Turbo Ether",
-        0x2006 => "Phoenix Down",
-        0x2007 => "Mega Phoenix",
-        0x2008 => "Elixir",
-        0x2009 => "Megalixir",
-        0x200A => "Antidote",
-        0x200B => "Soft",
-        0x200C => "Eye Drops",
-        0x200D => "Echo Screen",
-        0x200E => "Holy Water",
-        0x200F => "Remedy",
-        0x2010 => "Power Distiller",
-        0x2011 => "Mana Distiller",
-        0x2012 => "Speed Distiller",
-        0x2013 => "Ability Distiller",
-        0x2014 => "Al Bhed Potion",
-        0x2015 => "Healing Water",
-        0x2016 => "Tetra Elemental",
-        0x2017 => "Antarctic Wind",
-        0x2018 => "Arctic Wind",
-        0x2019 => "Ice Gem",
-        0x201A => "Bomb Fragment",
-        0x201B => "Bomb Core",
-        0x201C => "Fire Gem",
-        0x201D => "Electro Marble",
-        0x201E => "Lightning Marble",
-        0x201F => "Lightning Gem",
-        0x2020 => "Fish Scale",
-        0x2021 => "Dragon Scale",
-        0x2022 => "Water Gem",
-        0x2023 => "Grenade",
-        0x2024 => "Frag Grenade",
-        0x2025 => "Sleeping Powder",
-        0x2026 => "Dream Powder",
-        0x2027 => "Silence Grenade",
-        0x2028 => "Smoke Bomb",
-        0x2029 => "Shadow Gem",
-        0x202A => "Shining Gem",
-        0x202B => "Blessed Gem",
-        0x202C => "Supreme Gem",
-        0x202D => "Poison Fang",
-        0x202E => "Silver Hourglass",
-        0x202F => "Gold Hourglass",
-        0x2030 => "Candle of Life",
-        0x2031 => "Petrify Grenade",
-        0x2032 => "Farplane Shadow",
-        0x2033 => "Farplane Wind",
-        0x2034 => "Designer Wallet",
-        0x2035 => "Dark Matter",
-        0x2036 => "Chocobo Feather",
-        0x2037 => "Chocobo Wing",
-        0x2038 => "Lunar Curtain",
-        0x2039 => "Light Curtain",
-        0x203A => "Star Curtain",
-        0x203B => "Healing Spring",
-        0x203C => "Mana Spring",
-        0x203D => "Stamina Spring",
-        0x203E => "Soul Spring",
-        0x203F => "Purifying Salt",
-        _ => "Item",
+    id.checked_sub(ITEM_BASE)
+        .and_then(|i| ITEMS.get(i as usize))
+        .copied()
+        .unwrap_or("Item")
+}
+
+/// Name of an equipment ability; None for an empty place.
+pub fn ability_name(id: u16) -> Option<&'static str> {
+    id.checked_sub(ABILITY_BASE)
+        .and_then(|i| ABILITIES.get(i as usize))
+        .copied()
+}
+
+pub fn area_name(area: u16) -> &'static str {
+    match AREAS.get(area as usize) {
+        Some(&name) if area != 0 => name,
+        _ => "Unknown place",
     }
 }
 
@@ -821,6 +899,72 @@ mod tests {
         save.sync_summary_and_checksum();
         assert!(save.checksum_valid());
         assert_eq!(save.gil(), 12345);
+    }
+
+    fn blank() -> FfxSave {
+        FfxSave::from_bytes(&vec![0u8; SAVE_FILE_SIZE]).unwrap()
+    }
+
+    #[test]
+    fn warp_moves_the_place_the_game_resumes_at() {
+        let mut save = blank();
+        save.apply_warp_preset(find_preset("kilika-port").unwrap());
+        assert_eq!(save.location().event_id, 43);
+        assert_eq!(save.rd_u16(SAVE_SUMMARY_SIZE + OFF_RESUME + 2), 43);
+        assert_eq!(save.rd_u16(SAVE_SUMMARY_SIZE + OFF_SNAPSHOT), 43);
+        assert_eq!(save.rd_u16(SAVE_SUMMARY_SIZE + OFF_SNAPSHOT + 4), 116);
+    }
+
+    #[test]
+    fn presets_agree_with_the_event_table() {
+        for p in CHAPTER_PRESETS {
+            assert!(EVENTS.iter().any(|e| e.0 == p.event_id && e.1 == p.map_id), "{}", p.id);
+        }
+    }
+
+    #[test]
+    fn name_goes_to_the_save_data() {
+        let mut save = blank();
+        save.set_tidus_name("Someone");
+        assert_eq!(save.character_name(0), "Someone");
+        assert_eq!(text::decode_ffx_string(&save.raw[0x20..0x40]), "Someone");
+        save.set_tidus_name("A name much too long for the game");
+        assert_eq!(save.character_name(0).len(), NAME_STRIDE - 1);
+        assert_eq!(save.character_name(1), "");
+    }
+
+    #[test]
+    fn item_counts_use_one_slot() {
+        let mut save = blank();
+        save.set_item_count(0x2001, 5);
+        save.set_item_count(0x2000, 200);
+        assert_eq!((save.item(0).id, save.item(0).count), (0x2001, 5));
+        assert_eq!(save.item_count(0x2000), 99);
+        save.set_item_count(0x2001, 0);
+        assert_eq!((save.item(0).id, save.item(0).count), (SLOT_EMPTY, 0));
+        save.set_item_count(0x2002, 0);
+        assert_eq!(save.item(0).id, SLOT_EMPTY);
+        save.fill_all_items();
+        assert!((0..112).all(|i| save.item_count(0x2000 + i) == 99));
+        assert_eq!((0..ITEM_SLOT_COUNT).filter(|&s| save.item(s).count > 0).count(), 112);
+    }
+
+    #[test]
+    fn stats_keep_the_bonus_of_grid_and_equipment() {
+        let mut m = blank().party_member(0);
+        m.base_stats[0] = 15;
+        m.stats[0] = 40;
+        m.set_stat(0, 100);
+        assert_eq!((m.base_stats[0], m.stats[0]), (75, 100));
+        m.set_stat(0, 3);
+        assert_eq!((m.base_stats[0], m.stats[0]), (0, 25));
+    }
+
+    #[test]
+    fn primers_are_key_items_too() {
+        let mut save = blank();
+        save.set_al_bhed_flags(1 | 1 << 25);
+        assert!(save.key_item(4) && save.key_item(29) && !save.key_item(5));
     }
 
     #[test]

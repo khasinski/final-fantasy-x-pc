@@ -1,689 +1,1200 @@
-//! Desktop GUI for `ffx-save-editor` built with `eframe` / `egui` + `rfd`.
+//! The window. Seven pages hold what most people come for; everything else is one step further, in windows opened by
+//! the rows named "More...". Nothing reaches the disk before Save, and every file is copied before it is written.
 
-use crate::card_dir::{list_card_dir_saves, read_card_dir_save, write_card_dir_save};
-use crate::cli::{detect_source_kind, SourceKind};
-use crate::ffx_hd::{read_hd_or_raw_save, write_hd_save, write_raw_save};
-use crate::mc_ps2::Ps2MemCard;
+use crate::ffx_hd::write_hd_save;
+use crate::library::{self, Backup, Card, CardKind, ChangedOnDisk, Slot};
+use crate::look::{self, Keys, Nav, Number, Rows, U};
 use crate::save::{
-    format_play_time, item_name, FfxSave, SaveRegion, CHAPTER_PRESETS, CHARACTER_NAMES,
-    EQUIPMENT_COUNT, ITEM_SLOT_COUNT, OVERDRIVE_MODES, PARTY_SLOT_COUNT, STAT_NAMES,
+    ability_name, area_name, format_play_time, item_name, FfxSave, SaveRegion, SaveSnapshotJson, ABILITIES,
+    ABILITY_BASE, CHAPTER_PRESETS, CHARACTER_NAMES, EQUIPMENT_COUNT, EVENTS, ITEMS, ITEM_BASE, ITEM_SLOT_COUNT,
+    KEY_ITEMS, OVERDRIVE_MODES, SLOT_EMPTY,
 };
 use anyhow::Result;
-use eframe::egui;
-use std::path::PathBuf;
+use eframe::egui::{self, pos2, vec2, Align2, Rect, Ui};
+use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Tab {
-    Overview,
-    Party,
-    Items,
-    Equipment,
-    AlBhed,
-    Convert,
+const PAGES: [&str; 7] = ["Saves", "Story", "Party", "Items", "Equipment", "Collection", "Copy to..."];
+const PAGE_HELP: [&str; 7] = [
+    "Choose a save to change.",
+    "Who, when and where.",
+    "How strong everyone is.",
+    "What the party carries.",
+    "Weapons and armour.",
+    "Al Bhed primers and key items.",
+    "Take this save to another game or emulator.",
+];
+/// Strength, Defence... in the order of the save
+const STATS: [(&str, &str); 8] = [
+    ("Strength", "How hard physical attacks hit."),
+    ("Defence", "Protects against physical attacks."),
+    ("Magic", "How strong spells are."),
+    ("Magic Defence", "Protects against spells."),
+    ("Agility", "How often the turn comes."),
+    ("Luck", "Helps to hit, to evade and to land critical hits."),
+    ("Evasion", "Helps to avoid physical attacks."),
+    ("Accuracy", "Helps physical attacks to hit."),
+];
+const REGIONS: [(SaveRegion, &str); 5] = [
+    (SaveRegion::Pal, "Europe (PAL)"),
+    (SaveRegion::Usa, "America"),
+    (SaveRegion::JpIntl, "Japan, International"),
+    (SaveRegion::Jp, "Japan"),
+    (SaveRegion::KoreaIntl, "Korea"),
+];
+const ON_OFF: [&str; 2] = ["No", "Yes"];
+
+/// Windows over the page. The last one is on top.
+#[derive(Clone, PartialEq)]
+enum Over {
+    Places,
+    Story,
+    Member,
+    RawItems,
+    Gear(usize),
+    Ability(usize, usize),
+    Changes,
+    Backups,
+    Quit,
+    Conflict(usize, usize),
+    Leave(PathBuf),
 }
 
-#[derive(Debug, Clone)]
-struct SlotEntry {
-    label: String,
-    region: SaveRegion,
-    slot_index: u8,
-    save: FfxSave,
+enum Then {
+    Nothing,
+    Close,
+    Open(Over),
+    Say(String),
+    Save { force: Option<(usize, usize)> },
+    Quit,
+    Reload(usize),
+    Forget(PathBuf),
+    Restore(Backup),
 }
 
 pub struct FfxSaveEditorApp {
-    source_path: Option<PathBuf>,
-    source_kind: Option<SourceKind>,
-    slots: Vec<SlotEntry>,
-    selected_slot: usize,
-    selected_char: usize,
-    tab: Tab,
-    dirty: bool,
-    status: String,
-    export_region: SaveRegion,
-    export_slot: u8,
-    item_filter: String,
+    cards: Vec<Card>,
+    current: Option<(usize, usize)>,
+    page: usize,
+    navs: [Nav; PAGES.len()],
+    over: Vec<Over>,
+    over_nav: Nav,
+    /// Result of the last action
+    message: String,
+    search: String,
+    all_places: bool,
+    only_owned: bool,
+    member: usize,
+    region: Option<usize>,
+    was_focused: bool,
+    fresh_over: bool,
+    pressed: Keys,
+    quit: bool,
 }
 
 impl FfxSaveEditorApp {
-    pub fn new(initial_path: Option<PathBuf>) -> Self {
+    pub fn new(initial: Option<PathBuf>) -> Self {
         let mut app = Self {
-            source_path: None,
-            source_kind: None,
-            slots: Vec::new(),
-            selected_slot: 0,
-            selected_char: 0,
-            tab: Tab::Overview,
-            dirty: false,
-            status: "Open a PCSX2 .ps2 memory card, ffx-pc card folder, or FFX HD PC save file."
-                .into(),
-            export_region: SaveRegion::Pal,
-            export_slot: 0,
-            item_filter: String::new(),
+            cards: library::discover().iter().map(|p| Card::open(p)).collect(),
+            current: None,
+            page: 0,
+            navs: Default::default(),
+            over: Vec::new(),
+            over_nav: Nav::default(),
+            message: String::new(),
+            search: String::new(),
+            all_places: false,
+            only_owned: false,
+            member: 0,
+            region: None,
+            was_focused: true,
+            fresh_over: false,
+            pressed: Keys::default(),
+            quit: false,
         };
-        if let Some(p) = initial_path {
-            if let Err(e) = app.load_path(p) {
-                app.status = format!("Error: {e:#}");
-            }
+        if let Some(path) = initial {
+            app.open(&path);
         }
         app
     }
 
-    fn load_path(&mut self, path: PathBuf) -> Result<()> {
-        let kind = detect_source_kind(&path);
-        let mut loaded = Vec::new();
-        match kind {
-            SourceKind::Ps2Card => {
-                let mc = Ps2MemCard::open(&path)?;
-                for info in mc.list_ffx_saves()? {
-                    let save = mc.read_ffx_save(&info.dir_name)?;
-                    loaded.push(SlotEntry {
-                        label: format!("Slot {:02} ({})", info.slot_index, info.dir_name),
-                        region: info.region,
-                        slot_index: info.slot_index,
-                        save,
-                    });
-                }
+    /// Adds a file or folder to the list and chooses its save if there is just one.
+    fn open(&mut self, path: &Path) {
+        let card = Card::open(path);
+        let at = match self.cards.iter().position(|c| c.path == card.path) {
+            Some(i) => {
+                self.cards[i].refresh();
+                i
             }
-            SourceKind::CardDir => {
-                for info in list_card_dir_saves(&path)? {
-                    let save = read_card_dir_save(&path, &info.dir_name)?;
-                    loaded.push(SlotEntry {
-                        label: format!("Slot {:02} ({})", info.slot_index, info.dir_name),
-                        region: info.region,
-                        slot_index: info.slot_index,
-                        save,
-                    });
-                }
+            None => {
+                self.cards.insert(0, card);
+                self.current = self.current.map(|(c, s)| (c + 1, s));
+                0
             }
-            SourceKind::File => {
-                let save = read_hd_or_raw_save(&path)?;
-                let slot_index = save.slot();
-                let tag = if save.hd_trailer.is_empty() {
-                    "Raw 0x64F8"
-                } else {
-                    "FFX HD PC"
-                };
-                loaded.push(SlotEntry {
-                    label: format!("Slot {:02} ({})", slot_index, tag),
-                    region: SaveRegion::Pal,
-                    slot_index,
-                    save,
-                });
-            }
+        };
+        let card = &self.cards[at];
+        if let Some(problem) = &card.problem {
+            self.message = format!("{}: {problem}", card.title);
+            return;
         }
-
-        self.source_path = Some(path.clone());
-        self.source_kind = Some(kind);
-        self.slots = loaded;
-        self.selected_slot = 0;
-        self.dirty = false;
-        self.status = format!("Loaded {} ({} slot(s))", path.display(), self.slots.len());
-        Ok(())
+        library::add_recent(&card.path);
+        self.message = match card.slots.len() {
+            0 => format!("{} has no Final Fantasy X saves.", card.title),
+            1 => format!("Opened {}.", card.title),
+            n => format!("Opened {} with {n} saves.", card.title),
+        };
+        if card.slots.len() == 1 {
+            self.choose(at, 0);
+        } else {
+            self.page = 0;
+        }
     }
 
-    fn save_current(&mut self) -> Result<()> {
-        let Some(path) = self.source_path.clone() else {
-            return Ok(());
-        };
-        let Some(kind) = self.source_kind else {
-            return Ok(());
-        };
-        let Some(entry) = self.slots.get_mut(self.selected_slot) else {
-            return Ok(());
-        };
-        entry.save.sync_summary_and_checksum();
-        match kind {
-            SourceKind::Ps2Card => {
-                let mut mc = Ps2MemCard::open(&path)?;
-                mc.write_ffx_save(entry.region, entry.slot_index, &mut entry.save)?;
-                mc.save(&path)?;
+    fn choose(&mut self, card: usize, slot: usize) {
+        self.current = Some((card, slot));
+        self.page = 1;
+        self.navs = Default::default();
+        self.region = None;
+    }
+
+    fn slot(&self) -> Option<&Slot> {
+        let (c, s) = self.current?;
+        self.cards.get(c)?.slots.get(s)
+    }
+
+    fn slot_mut(&mut self) -> Option<&mut Slot> {
+        let (c, s) = self.current?;
+        self.cards.get_mut(c)?.slots.get_mut(s)
+    }
+
+    /// Reads cards again after another program may have written them, and keeps the choice.
+    fn refresh(&mut self) {
+        let chosen = self.current.and_then(|(c, _)| Some((c, self.slot()?.dir_name.clone())));
+        for path in library::discover() {
+            if !self.cards.iter().any(|c| c.path == path) {
+                self.cards.push(Card::open(&path));
             }
-            SourceKind::CardDir => {
-                write_card_dir_save(&path, entry.region, entry.slot_index, &mut entry.save)?;
-            }
-            SourceKind::File => {
-                if !entry.save.hd_trailer.is_empty() {
-                    write_hd_save(&path, &mut entry.save)?;
-                } else {
-                    write_raw_save(&path, &mut entry.save)?;
+        }
+        for card in &mut self.cards {
+            card.refresh();
+        }
+        self.current = chosen.and_then(|(c, name)| Some((c, self.cards[c].slots.iter().position(|s| s.dir_name == name)?)));
+        if self.current.is_none() {
+            self.page = 0;
+        }
+    }
+
+    fn unsaved(&self) -> usize {
+        self.cards.iter().flat_map(|c| &c.slots).filter(|s| s.changed()).count()
+    }
+
+    /// Writes every changed save. Returns whether all of them are on disk now.
+    fn save(&mut self, force: Option<(usize, usize)>) -> bool {
+        let mut done = 0;
+        for c in 0..self.cards.len() {
+            for s in 0..self.cards[c].slots.len() {
+                let broken = self.current == Some((c, s)) && self.cards[c].slots[s].broken;
+                if !self.cards[c].slots[s].changed() && !broken {
+                    continue;
+                }
+                match self.cards[c].store(s, force == Some((c, s))) {
+                    Ok(()) => done += 1,
+                    Err(e) if e.downcast_ref::<ChangedOnDisk>().is_some() => {
+                        self.show(Over::Conflict(c, s));
+                        return false;
+                    }
+                    Err(e) => {
+                        self.message = format!("Not saved: {e:#}");
+                        return false;
+                    }
                 }
             }
         }
-        self.dirty = false;
-        self.status = format!(
-            "Saved {} (CRC16=0x{:04X})",
-            path.display(),
-            entry.save.header_checksum()
-        );
-        Ok(())
+        if done > 0 {
+            self.message = "Saved. The version before it is under Saves, Backups.".into();
+        }
+        true
     }
 
-    fn current_save_mut(&mut self) -> Option<&mut FfxSave> {
-        self.slots.get_mut(self.selected_slot).map(|e| &mut e.save)
+    fn show(&mut self, over: Over) {
+        self.over.push(over);
+        self.over_nav = Nav::default();
+        self.search.clear();
+        self.fresh_over = true;
+    }
+
+    fn act(&mut self, then: Then) {
+        match then {
+            Then::Nothing => {}
+            Then::Close => {
+                self.over.pop();
+                self.over_nav = Nav::default();
+            }
+            Then::Open(over) => self.show(over),
+            Then::Say(s) => self.message = s,
+            Then::Save { force } => {
+                let leaving = self.over.contains(&Over::Quit);
+                self.over.clear();
+                self.quit |= self.save(force) && leaving;
+            }
+            Then::Quit => self.quit = true,
+            Then::Reload(c) => {
+                self.over.clear();
+                let path = self.cards[c].path.clone();
+                self.cards[c] = Card::open(&path);
+                self.current = None;
+                self.page = 0;
+                self.message = "Read again from the disk.".into();
+            }
+            Then::Forget(path) => {
+                self.over.clear();
+                library::forget_recent(&path);
+                self.cards.retain(|c| c.path != path);
+                self.current = None;
+                self.page = 0;
+            }
+            Then::Restore(b) => {
+                self.over.clear();
+                match library::restore(&b) {
+                    Ok(()) => {
+                        if let Some(c) = self.cards.iter().position(|c| b.path.starts_with(&c.path)) {
+                            let path = self.cards[c].path.clone();
+                            self.cards[c] = Card::open(&path);
+                            self.current = None;
+                        }
+                        self.page = 0;
+                        self.message = format!("The version from {} is back.", library::ago(b.time));
+                    }
+                    Err(e) => self.message = format!("Not restored: {e:#}"),
+                }
+            }
+        }
+    }
+
+    fn keys(&mut self, ctx: &egui::Context, keys: Keys) {
+        if keys.escape && !self.over.is_empty() {
+            self.act(Then::Close);
+        }
+        if keys.page != 0 && self.over.is_empty() && self.slot().is_some() {
+            self.page = (self.page as i64 + keys.page).rem_euclid(PAGES.len() as i64) as usize;
+        }
+        use egui::{Key, KeyboardShortcut, Modifiers};
+        let pressed = |m, k| ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(m, k)));
+        if pressed(Modifiers::COMMAND, Key::S) {
+            self.act(Then::Save { force: None });
+        }
+        if pressed(Modifiers::COMMAND, Key::O) {
+            self.ask_file();
+        }
+        if !ctx.wants_keyboard_input() {
+            if pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) || pressed(Modifiers::COMMAND, Key::Y) {
+                self.slot_mut().map(Slot::redo);
+            } else if pressed(Modifiers::COMMAND, Key::Z) {
+                self.slot_mut().map(Slot::undo);
+            }
+        }
+        let dropped: Vec<_> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
+        for path in dropped {
+            self.over.clear();
+            self.open(&path);
+        }
+    }
+
+    fn ask_file(&mut self) {
+        let dialog = rfd::FileDialog::new().set_title("A save or a memory card");
+        if let Some(path) = dialog.pick_file() {
+            self.open(&path);
+        }
     }
 }
 
 impl eframe::App for FfxSaveEditorApp {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.pressed = Keys::take(ctx, raw);
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Apply clean FFX-inspired dark visuals once
-        let mut visuals = egui::Visuals::dark();
-        visuals.panel_fill = egui::Color32::from_rgb(14, 22, 36);
-        visuals.window_fill = egui::Color32::from_rgb(18, 28, 46);
-        ctx.set_visuals(visuals);
+        let focused = ctx.input(|i| i.focused);
+        if focused && !self.was_focused {
+            self.refresh();
+        }
+        self.was_focused = focused;
+        let keys = std::mem::take(&mut self.pressed);
+        self.keys(ctx, keys);
 
-        egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading("Final Fantasy X Save Editor");
-                ui.separator();
-                if ui.button("Open File (.ps2 / FFX HD)").clicked() {
-                    if let Some(p) = rfd::FileDialog::new()
-                        .add_filter("FFX Saves & PS2 Cards", &["ps2", "mcd"])
-                        .pick_file()
-                    {
-                        if let Err(e) = self.load_path(p) {
-                            self.status = format!("Error: {e:#}");
-                        }
-                    }
-                }
-                if ui.button("Open ffx-pc Card Folder").clicked() {
-                    if let Some(p) = rfd::FileDialog::new().pick_folder() {
-                        if let Err(e) = self.load_path(p) {
-                            self.status = format!("Error: {e:#}");
-                        }
-                    }
-                }
-                ui.add_enabled_ui(!self.slots.is_empty(), |ui| {
-                    let save_label = if self.dirty { "Save *" } else { "Save" };
-                    if ui.button(save_label).clicked() {
-                        if let Err(e) = self.save_current() {
-                            self.status = format!("Save failed: {e:#}");
-                        }
-                    }
-                });
-            });
-        });
-
-        egui::TopBottomPanel::bottom("status_bar").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(&self.status);
-            });
-        });
-
-        egui::SidePanel::left("slots_panel")
-            .resizable(true)
-            .default_width(230.0)
-            .show(ctx, |ui| {
-                ui.heading("Save Slots");
-                ui.separator();
-                if self.slots.is_empty() {
-                    ui.label("No save loaded.");
-                } else {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        for (idx, entry) in self.slots.iter().enumerate() {
-                            let selected = idx == self.selected_slot;
-                            let crc_tag = if entry.save.checksum_valid() {
-                                "CRC OK"
-                            } else {
-                                "CRC BAD"
-                            };
-                            let text = format!(
-                                "{}\n{} | {} Gil | {}",
-                                entry.label,
-                                format_play_time(entry.save.play_seconds()),
-                                entry.save.gil(),
-                                crc_tag
-                            );
-                            if ui.selectable_label(selected, text).clicked() {
-                                self.selected_slot = idx;
-                            }
-                        }
-                    });
-                }
-                ui.separator();
-                ui.heading("Quick Actions");
-                ui.add_enabled_ui(!self.slots.is_empty(), |ui| {
-                    if ui.button("Heal All HP/MP").clicked() {
-                        if let Some(s) = self.current_save_mut() {
-                            s.heal_all();
-                            s.sync_summary_and_checksum();
-                            self.dirty = true;
-                        }
-                    }
-                    if ui.button("Max Party & 99M Gil").clicked() {
-                        if let Some(s) = self.current_save_mut() {
-                            s.max_party();
-                            s.sync_summary_and_checksum();
-                            self.dirty = true;
-                        }
-                    }
-                    if ui.button("Unlock All 26 Al Bhed").clicked() {
-                        if let Some(s) = self.current_save_mut() {
-                            s.unlock_all_al_bhed();
-                            s.sync_summary_and_checksum();
-                            self.dirty = true;
-                        }
-                    }
-                    if ui.button("Fill Common Items x99").clicked() {
-                        if let Some(s) = self.current_save_mut() {
-                            s.fill_common_items();
-                            s.sync_summary_and_checksum();
-                            self.dirty = true;
-                        }
-                    }
-                });
-            });
-
-        egui::CentralPanel::default().show(ctx, |ui| {
-            if self.slots.is_empty() {
-                ui.centered_and_justified(|ui| {
-                    ui.label("Open a PCSX2 .ps2 memory card, ffx-pc card folder, or FFX HD PC save to begin.");
-                });
-                return;
+        let before = self.slot().map(|s| s.save.raw.clone());
+        let was = self.current;
+        let (page_keys, over_keys) = if self.over.is_empty() { (keys, Keys::default()) } else { (Keys::default(), keys) };
+        let then = egui::CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show(ctx, |ui| self.screen(ui, page_keys))
+            .inner;
+        self.act(then);
+        if let Some(over) = self.over.last().cloned() {
+            let then = self.window(ctx, over, over_keys);
+            self.act(then);
+        }
+        if let (Some(before), true) = (before, was == self.current) {
+            if let Some(slot) = self.slot_mut() {
+                slot.remember(before);
             }
+        }
 
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.tab, Tab::Overview, "Overview & Warp");
-                ui.selectable_value(&mut self.tab, Tab::Party, "Party & Aeons");
-                ui.selectable_value(&mut self.tab, Tab::Items, "Items");
-                ui.selectable_value(&mut self.tab, Tab::Equipment, "Equipment");
-                ui.selectable_value(&mut self.tab, Tab::AlBhed, "Al Bhed & Options");
-                ui.selectable_value(&mut self.tab, Tab::Convert, "Convert / Export");
-            });
-            ui.separator();
-
-            match self.tab {
-                Tab::Overview => self.draw_overview_tab(ui),
-                Tab::Party => self.draw_party_tab(ui),
-                Tab::Items => self.draw_items_tab(ui),
-                Tab::Equipment => self.draw_equipment_tab(ui),
-                Tab::AlBhed => self.draw_albhed_tab(ui),
-                Tab::Convert => self.draw_convert_tab(ui),
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quit && self.unsaved() > 0 {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if !self.over.contains(&Over::Quit) {
+                self.show(Over::Quit);
             }
-        });
+        } else if self.quit {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
     }
 }
 
+/* ---- the screen ---- */
+
 impl FfxSaveEditorApp {
-    fn draw_overview_tab(&mut self, ui: &mut egui::Ui) {
-        let mut changed = false;
-        let Some(save) = self.current_save_mut() else {
-            return;
+    fn screen(&mut self, ui: &mut Ui, keys: Keys) -> Then {
+        let all = ui.max_rect();
+        let p = ui.painter().clone();
+        let mut then = Then::Nothing;
+        let across = |top: f32, height: f32| Rect::from_min_size(pos2(all.left(), top), vec2(all.width(), height));
+
+        look::background(&p, all);
+        look::stroke(&p, across(all.top(), 17.0), look::BAND, look::BAND, 0.0, 0.0, 0);
+        let help = Rect::from_min_size(all.min + vec2(0.0, 11.0), vec2(all.width() - 72.0, 42.0));
+        look::stroke(&p, help, look::BLACK, look::BLACK, 0.0, 110.0, 4);
+        look::text(&p, all.min + vec2(22.0, 10.0), Align2::LEFT_CENTER, 13.0, "HELP", look::TEAL, 80.0);
+        let nav = &self.navs[self.page];
+        let line = if nav.help.is_empty() { PAGE_HELP[self.page] } else { &nav.help };
+        look::text(&p, all.min + vec2(52.0, 32.0), Align2::LEFT_CENTER, 19.0, line, look::WHITE, all.width() - 190.0);
+
+        let band = Rect::from_min_max(all.min + vec2(86.0, 62.0), pos2(all.right() - 40.0, all.top() + 99.0));
+        let dark = egui::Color32::from_rgb(31, 31, 33);
+        look::stroke(&p, band, dark, dark, 26.0, 0.0, 6);
+        let names = if self.slot().is_some() { &PAGES[..] } else { &PAGES[..1] };
+        let page = look::tabs(ui, &p, band.shrink2(vec2(8.0, 0.0)), names, self.page, 18.0);
+        self.page = page;
+
+        // Which save this is about
+        let bar = across(all.top() + 107.0, 27.0);
+        look::stroke(&p, bar, look::NAVY, look::NAVY, 0.0, 0.0, 0);
+        if let Some((slot, card)) = self.slot().zip(self.current.map(|(c, _)| &self.cards[c])) {
+            let left = pos2(bar.left() + 22.0, bar.center().y);
+            let name = format!("{}, slot {}", card.title, slot.index as u32 + 1);
+            let w = look::text(&p, left, Align2::LEFT_CENTER, 15.0, &name, look::GOLD, bar.width() * 0.4);
+            let at = left + vec2(w + 18.0, 0.0);
+            look::text(&p, at, Align2::LEFT_CENTER, 15.0, &slot.summary(), look::WHITE, bar.width() * 0.5);
+            if slot.changed() {
+                let r = Rect::from_min_max(pos2(bar.right() - 190.0, bar.top()), bar.max);
+                let response = ui.interact(r, ui.id().with("changes"), egui::Sense::click());
+                let color = if response.hovered() { look::WHITE } else { look::GOLD };
+                look::text(&p, r.right_center() - vec2(16.0, 0.0), Align2::RIGHT_CENTER, 15.0, "Not saved yet - see changes", color, 220.0);
+                if response.clicked() {
+                    then = Then::Open(Over::Changes);
+                }
+            }
+        }
+
+        let foot = Rect::from_min_max(pos2(all.left(), all.bottom() - 34.0), all.max);
+        let side = Rect::from_min_max(pos2(all.right() - 38.0, bar.bottom()), pos2(all.right() - 10.0, foot.top()));
+        look::stroke(&p, side, look::NAVY, look::NAVY, 0.0, 0.0, 0);
+        look::stroke(&p, foot, look::BLACK, look::BLACK, 0.0, 0.0, 0);
+        let hints = "Arrows select and change   Shift x10   Tab page   Enter confirm";
+        let w = look::text(&p, foot.left_center() + vec2(22.0, 0.0), Align2::LEFT_CENTER, 14.0, hints, look::GREY, 460.0);
+        let right = foot.right_center() - vec2(18.0, 0.0);
+        look::text(&p, right, Align2::RIGHT_CENTER, 15.0, &self.message, look::GOLD, all.width() - w - 70.0);
+
+        let buttons = foot.top() - 46.0;
+        let each = (side.left() - 36.0 - 2.0 * 24.0) / 3.0;
+        let place = |i: f32| Rect::from_min_size(pos2(all.left() + 36.0 + i * (each + 24.0), buttons), vec2(each - 12.0, 34.0));
+        if look::button(ui, place(0.0), "Open a file...", look::WHITE, true, 0) {
+            self.ask_file();
+        }
+        let can_undo = self.slot().is_some_and(Slot::can_undo);
+        if look::button(ui, place(1.0), "Undo", look::WHITE, can_undo, 1) {
+            self.slot_mut().map(Slot::undo);
+        }
+        let repair = self.slot().is_some_and(|s| s.broken);
+        let (name, color) = match self.unsaved() {
+            0 if repair => ("Repair".to_string(), look::GOLD),
+            0 => ("Saved".to_string(), look::WHITE),
+            1 => ("Save".to_string(), look::GOLD),
+            n => (format!("Save {n} saves"), look::GOLD),
         };
+        if look::button(ui, place(2.0), &name, color, self.unsaved() > 0 || repair, 2) {
+            then = Then::Save { force: None };
+        }
 
-        egui::Grid::new("overview_grid").num_columns(2).striped(true).show(ui, |ui| {
-            ui.label("Tidus Name:");
-            let mut name = save.tidus_name();
-            if ui.text_edit_singleline(&mut name).changed() {
-                save.set_tidus_name(&name);
+        let body = Rect::from_min_max(pos2(all.left(), bar.bottom() + 6.0), pos2(side.right() - 7.0, buttons - 10.0));
+        let mut nav = std::mem::take(&mut self.navs[page]);
+        nav.begin(keys);
+        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(body), |ui| {
+            egui::ScrollArea::vertical().id_salt(("page", page)).auto_shrink(false).show(ui, |ui| {
+                ui.add_space(4.0);
+                ui.set_width(side.left() - all.left() - 4.0);
+                let mut rows = Rows { ui, nav: &mut nav };
+                let got = match page {
+                    0 => self.page_saves(&mut rows),
+                    1 => self.page_story(&mut rows),
+                    2 => self.page_party(&mut rows),
+                    3 => self.page_items(&mut rows),
+                    4 => self.page_equipment(&mut rows),
+                    5 => self.page_collection(&mut rows),
+                    _ => self.page_copy(&mut rows),
+                };
+                if !matches!(got, Then::Nothing) {
+                    then = got;
+                }
+            });
+        });
+        if self.navs[page].help != nav.help {
+            ui.ctx().request_repaint();
+        }
+        // Choosing a save starts all pages afresh.
+        if self.page == page {
+            self.navs[page] = nav;
+        }
+        then
+    }
+
+    fn page_saves(&mut self, rows: &mut Rows) -> Then {
+        let mut then = Then::Nothing;
+        let mut chosen = None;
+        for (c, card) in self.cards.iter().enumerate() {
+            let small = card.path.to_string_lossy();
+            rows.heading(&card.title, &small);
+            if let Some(problem) = &card.problem {
+                if rows.line("No saves can be read", problem, "Choose it to take it off the list.", false) {
+                    then = Then::Open(Over::Leave(card.path.clone()));
+                }
+            } else if card.slots.is_empty() {
+                rows.line("No saves of Final Fantasy X", "", "Saves made here will appear by themselves.", false);
+            }
+            for (s, slot) in card.slots.iter().enumerate() {
+                let name = format!("{:>2}   {}", slot.index as u32 + 1, area_name(slot.save.location().area));
+                let state = if slot.broken { "damaged   " } else if slot.changed() { "not saved   " } else { "" };
+                let gil = library::thousands(slot.save.gil() as i64);
+                let small = format!("{state}{}   {gil} gil", format_play_time(slot.save.play_seconds()));
+                let help = if slot.broken {
+                    "The checksum is wrong, so the game refuses this save. Open it and choose Repair."
+                } else {
+                    "Enter or a click opens this save."
+                };
+                if rows.line(&name, &small, help, self.current == Some((c, s))) {
+                    chosen = Some((c, s));
+                }
+            }
+        }
+        if self.cards.is_empty() {
+            rows.heading("No saves found", "ffx-pc and PCSX2 are looked for by themselves");
+        }
+        rows.heading("More", "");
+        if rows.line("Open a file...", ".ps2  .psu  ffx_000", "A memory card or a single save. Files can also be dropped on this window.", false) {
+            self.ask_file();
+        }
+        if rows.line("Open a folder...", "memory card as a folder", "The card folder of ffx-pc, or a folder card of PCSX2.", false) {
+            if let Some(path) = rfd::FileDialog::new().pick_folder() {
+                self.open(&path);
+            }
+        }
+        if rows.line("Backups...", "", "Every file is copied here before it is changed. Go back to any of them.", false) {
+            then = Then::Open(Over::Backups);
+        }
+        if let Some((c, s)) = chosen {
+            self.choose(c, s);
+        }
+        then
+    }
+
+    fn page_story(&mut self, rows: &mut Rows) -> Then {
+        let mut then = Then::Nothing;
+        let Some(slot) = self.slot_mut() else {
+            return then;
+        };
+        let save = &mut slot.save;
+        let mut name = save.tidus_name();
+        if rows.edit("Name", "What the main character is called.", &mut name, "Tidus", false) {
+            save.set_tidus_name(&name);
+        }
+        let mut gil = save.gil() as i64;
+        if rows.number("Gil", "Money. Click the number to type.", &mut gil, Number::new(0..=999_999_999).max(99_999_999)) {
+            save.set_gil(gil as i32);
+        }
+        let place = area_name(save.location().area).to_string();
+        if rows.action("Place", "Where the game goes on. Choose to travel somewhere else.", &place) {
+            then = Then::Open(Over::Places);
+        }
+        let seconds = save.play_seconds();
+        let mut hours = (seconds / 3600) as i64;
+        if rows.number("Hours played", "Shown in the list of saves.", &mut hours, Number::new(0..=999).unit(" h")) {
+            save.set_play_seconds(hours as i32 * 3600 + seconds % 3600);
+        }
+        let mut minutes = (seconds % 3600 / 60) as i64;
+        if rows.number("Minutes", "The rest of the time played.", &mut minutes, Number::new(0..=59).unit(" min")) {
+            save.set_play_seconds(seconds / 3600 * 3600 + minutes as i32 * 60 + seconds % 60);
+        }
+        rows.space();
+        if rows.action("More...", "Story progress, battles and the exact location, for those who know what they do.", "Advanced") {
+            then = Then::Open(Over::Story);
+        }
+        then
+    }
+
+    fn page_party(&mut self, rows: &mut Rows) -> Then {
+        let mut then = Then::Nothing;
+        // Characters in one band, aeons in the other; the band without the chosen one has none (99).
+        let mut member = self.member;
+        let (person, aeon) = if member < 8 { (member, 99) } else { (99, member - 8) };
+        let short: Vec<&str> = CHARACTER_NAMES[8..].iter().map(|n| n.trim_end_matches(" (Magus)")).collect();
+        let new_person = rows.chips(&CHARACTER_NAMES[..8], person);
+        let new_aeon = rows.chips(&short, aeon);
+        if new_person != person {
+            member = new_person;
+        } else if new_aeon != aeon {
+            member = new_aeon + 8;
+        }
+        self.member = member;
+        let Some(slot) = self.slot_mut() else {
+            return then;
+        };
+        let save = &mut slot.save;
+        let mut m = save.party_member(member);
+        let who = CHARACTER_NAMES[member];
+        rows.ui.push_id(member, |ui| {
+            let rows = &mut Rows { ui, nav: &mut *rows.nav };
+            let mut changed = false;
+            let mut hp = m.max_hp as i64;
+            if rows.number("HP", "Hit points when healthy. Above 9,999 only with Break HP Limit.", &mut hp, Number::new(1..=99_999).max(9999)) {
+                m.set_full_hp(hp as i32);
                 changed = true;
             }
-            ui.end_row();
-
-            ui.label("Gil:");
-            let mut gil = save.gil();
-            if ui.add(egui::DragValue::new(&mut gil).range(0..=999_999_999)).changed() {
-                save.set_gil(gil);
+            let mut mp = m.max_mp as i64;
+            if rows.number("MP", "Magic points when rested. Above 999 only with Break MP Limit.", &mut mp, Number::new(0..=9999).max(999)) {
+                m.set_full_mp(mp as i32);
                 changed = true;
             }
-            ui.end_row();
-
-            ui.label("Play Time (seconds):");
-            let mut secs = save.play_seconds();
-            ui.horizontal(|ui| {
-                if ui.add(egui::DragValue::new(&mut secs).range(0..=35_999_999)).changed() {
-                    save.set_play_seconds(secs);
+            for (i, (name, help)) in STATS.iter().enumerate() {
+                let mut v = m.stats[i] as i64;
+                if rows.number(name, help, &mut v, Number::new(0..=255).max(255)) {
+                    m.set_stat(i, v as u8);
                     changed = true;
                 }
-                ui.label(format!("({})", format_play_time(secs)));
-            });
-            ui.end_row();
-
-            ui.label("Battle Count:");
-            let mut battles = save.battle_count();
-            if ui.add(egui::DragValue::new(&mut battles).range(0..=999_999)).changed() {
-                save.set_battle_count(battles);
-                changed = true;
             }
-            ui.end_row();
-
-            ui.label("Story Progress:");
-            let mut story = save.story_progress();
-            if ui.add(egui::DragValue::new(&mut story).range(0..=4000)).changed() {
-                save.set_story_progress(story);
-                changed = true;
-            }
-            ui.end_row();
-
-            let mut loc = save.location();
-            ui.label("Location (Event / Map / Area / Entry):");
-            ui.horizontal(|ui| {
-                let mut lchg = false;
-                lchg |= ui.add(egui::DragValue::new(&mut loc.event_id).prefix("Ev:")).changed();
-                lchg |= ui.add(egui::DragValue::new(&mut loc.map).prefix("Map:")).changed();
-                lchg |= ui.add(egui::DragValue::new(&mut loc.area).prefix("Area:")).changed();
-                lchg |= ui.add(egui::DragValue::new(&mut loc.entry).prefix("Ent:")).changed();
-                if lchg {
-                    save.set_location(&loc);
+            if member < 8 {
+                let mut v = m.sphere_levels as i64;
+                if rows.number("Sphere levels", "Moves left on the Sphere Grid.", &mut v, Number::new(0..=99).max(99)) {
+                    m.sphere_levels = v as u8;
                     changed = true;
                 }
-            });
-            ui.end_row();
-
-            ui.label("CRC-16 Checksum:");
-            let valid = save.checksum_valid();
-            ui.colored_label(
-                if valid { egui::Color32::LIGHT_GREEN } else { egui::Color32::LIGHT_RED },
-                format!(
-                    "Header 0x{:04X} | Body 0x{:04X} | Computed 0x{:04X} ({})",
-                    save.header_checksum(),
-                    save.body_checksum(),
-                    save.compute_crc16(),
-                    if valid { "VALID" } else { "NEEDS SAVE" }
-                ),
-            );
-            ui.end_row();
-        });
-
-        ui.separator();
-        ui.heading("Chapter Warp Presets");
-        egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for preset in CHAPTER_PRESETS {
-                    if ui
-                        .button(preset.label)
-                        .on_hover_text(format!(
-                            "event={} map={} area={} story={:?}",
-                            preset.event_id, preset.map_id, preset.area_id, preset.story_progress
-                        ))
-                        .clicked()
-                    {
-                        save.apply_warp_preset(preset);
-                        changed = true;
-                    }
-                }
-            });
-        });
-
-        if changed {
-            save.sync_summary_and_checksum();
-            self.dirty = true;
-        }
-    }
-
-    fn draw_party_tab(&mut self, ui: &mut egui::Ui) {
-        let mut changed = false;
-        let selected_char = self.selected_char;
-        ui.horizontal_wrapped(|ui| {
-            for (id, &name) in CHARACTER_NAMES.iter().enumerate() {
-                if ui.selectable_label(self.selected_char == id, name).clicked() {
-                    self.selected_char = id;
-                }
             }
-        });
-        ui.separator();
-
-        let Some(save) = self.current_save_mut() else {
-            return;
-        };
-        if selected_char >= PARTY_SLOT_COUNT {
-            return;
-        }
-        let mut m = save.party_member(selected_char);
-        egui::Grid::new("party_grid").num_columns(4).striped(true).show(ui, |ui| {
-            ui.label("HP / Max HP:");
-            changed |= ui.add(egui::DragValue::new(&mut m.hp).range(0..=99999)).changed();
-            changed |= ui.add(egui::DragValue::new(&mut m.max_hp).range(0..=99999)).changed();
-            ui.label(format!("Base: {}", m.base_hp));
-            ui.end_row();
-
-            ui.label("MP / Max MP:");
-            changed |= ui.add(egui::DragValue::new(&mut m.mp).range(0..=9999)).changed();
-            changed |= ui.add(egui::DragValue::new(&mut m.max_mp).range(0..=9999)).changed();
-            ui.label(format!("Base: {}", m.base_mp));
-            ui.end_row();
-
-            ui.label("Sphere Levels / AP:");
-            changed |= ui.add(egui::DragValue::new(&mut m.sphere_levels).range(0..=99).prefix("S.Lv:")).changed();
-            changed |= ui.add(egui::DragValue::new(&mut m.ap).range(0..=999_999_999).prefix("AP:")).changed();
-            ui.label(format!("Used: {}", m.sphere_levels_used));
-            ui.end_row();
-
-            ui.label("Overdrive:");
-            changed |= ui.add(egui::DragValue::new(&mut m.overdrive).range(0..=255)).changed();
-            changed |= ui.add(egui::DragValue::new(&mut m.overdrive_max).range(0..=255).prefix("Max:")).changed();
-            let mode_name = OVERDRIVE_MODES
-                .get(m.overdrive_mode as usize)
-                .copied()
-                .unwrap_or("Mode");
-            ui.label(format!("Mode: {} ({})", mode_name, m.overdrive_mode));
-            ui.end_row();
-
-            for (i, &sname) in STAT_NAMES.iter().enumerate() {
-                ui.label(sname);
-                changed |= ui.add(egui::DragValue::new(&mut m.stats[i]).range(0..=255)).changed();
-                ui.label("Base:");
-                changed |= ui.add(egui::DragValue::new(&mut m.base_stats[i]).range(0..=255)).changed();
-                ui.end_row();
-            }
-
-            ui.label("Party Flags:");
-            let mut in_party = (m.party_flags & 1) != 0;
-            let mut joined = (m.party_flags & 0x10) != 0;
-            if ui.checkbox(&mut in_party, "In Party").changed() {
-                if in_party { m.party_flags |= 1; } else { m.party_flags &= !1; }
+            let full = m.overdrive_max.max(1);
+            let mut v = m.overdrive as i64 * 100 / full as i64;
+            if rows.number("Overdrive", "How full the gauge is.", &mut v, Number::new(0..=100).max(100).unit(" %")) {
+                m.overdrive = (v * full as i64 / 100) as u8;
                 changed = true;
             }
-            if ui.checkbox(&mut joined, "Has Joined").changed() {
-                if joined { m.party_flags |= 0x10; } else { m.party_flags &= !0x10; }
-                changed = true;
+            if changed {
+                save.set_party_member(&m);
             }
-            ui.label(format!("0x{:02X}", m.party_flags));
-            ui.end_row();
+            rows.space();
+            if rows.action("Heal everyone", "Full HP and MP for the whole party and all aeons.", "Now") {
+                save.heal_all();
+                then = Then::Say("Everyone is healthy.".into());
+            }
+            if rows.action("Full strength", "Every value of this character as high as it goes.", who) {
+                save.max_member(member);
+                then = Then::Say(format!("{who} is at full strength."));
+            }
+            if rows.action("Full strength for all", "The seven characters, and 99,999,999 gil.", "Whole party") {
+                save.max_party();
+                then = Then::Say("The whole party is at full strength.".into());
+            }
+            if rows.action("More...", "Overdrive modes, AP, records and flags.", "Advanced") {
+                then = Then::Open(Over::Member);
+            }
         });
-
-        if changed {
-            save.set_party_member(&m);
-            save.sync_summary_and_checksum();
-            self.dirty = true;
-        }
+        then
     }
 
-    fn draw_items_tab(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label("Filter:");
-            ui.text_edit_singleline(&mut self.item_filter);
-        });
-        let filter = self.item_filter.to_ascii_lowercase();
-        let mut changed = false;
-        let Some(save) = self.current_save_mut() else {
-            return;
-        };
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            egui::Grid::new("items_grid").num_columns(4).striped(true).show(ui, |ui| {
-                ui.strong("Slot");
-                ui.strong("Item ID");
-                ui.strong("Name");
-                ui.strong("Qty");
-                ui.end_row();
-                for slot in 0..ITEM_SLOT_COUNT {
-                    let mut it = save.item(slot);
-                    let name = item_name(it.id);
-                    if !filter.is_empty() && !name.to_ascii_lowercase().contains(&filter) {
-                        continue;
-                    }
-                    if filter.is_empty() && slot >= 64 && (it.id == 0 || it.id == 0x00FF) && it.count == 0 {
-                        continue;
-                    }
-                    ui.label(format!("#{:03}", slot));
-                    let mut item_chg = false;
-                    item_chg |= ui.add(egui::DragValue::new(&mut it.id).hexadecimal(4, false, true)).changed();
-                    ui.label(name);
-                    item_chg |= ui.add(egui::DragValue::new(&mut it.count).range(0..=99)).changed();
-                    if item_chg {
-                        save.set_item(slot, it.id, it.count);
-                        changed = true;
-                    }
-                    ui.end_row();
+    fn page_items(&mut self, rows: &mut Rows) -> Then {
+        let mut then = Then::Nothing;
+        let mut search = std::mem::take(&mut self.search);
+        let mut owned = self.only_owned;
+        rows.edit("Find", "Type a part of the name.", &mut search, "all items", false);
+        rows.switch("Show", "All items of the game, or only what the party has.", &mut owned, ["Everything", "Owned"]);
+        self.only_owned = owned;
+        let wanted = search.to_lowercase();
+        self.search = search;
+        if let Some(slot) = self.slot_mut() {
+            let save = &mut slot.save;
+            let list: Vec<u16> = (0..ITEMS.len() as u16)
+                .map(|i| ITEM_BASE + i)
+                .filter(|&id| item_name(id).to_lowercase().contains(&wanted) && (!owned || save.item_count(id) > 0))
+                .collect();
+            rows.tiles(list.len(), 2, |rows, i, r| {
+                let id = list[i];
+                let mut n = save.item_count(id) as i64;
+                if rows.tile_number(r, item_name(id), "How many the party has, up to 99.", &mut n, Number::new(0..=99)) {
+                    save.set_item_count(id, n as u8);
                 }
             });
-        });
-        if changed {
-            save.sync_summary_and_checksum();
-            self.dirty = true;
+            if list.is_empty() {
+                rows.heading("Nothing here", if owned { "Show everything to add items." } else { "No item has this in its name." });
+            }
+            rows.space();
+            if rows.action("99 of each", "What is used in battle: potions, grenades, gems and so on.", "Battle items") {
+                save.fill_common_items();
+                then = Then::Say("99 of each battle item.".into());
+            }
+            if rows.action("99 of everything", "All 112 items of the game, spheres included.", "All items") {
+                save.fill_all_items();
+                then = Then::Say("99 of all 112 items.".into());
+            }
+            if rows.action("More...", "The slots of the inventory as they are stored.", "Advanced") {
+                then = Then::Open(Over::RawItems);
+            }
         }
+        then
     }
 
-    fn draw_equipment_tab(&mut self, ui: &mut egui::Ui) {
-        let mut changed = false;
-        let Some(save) = self.current_save_mut() else {
-            return;
+    fn page_equipment(&mut self, rows: &mut Rows) -> Then {
+        let mut then = Then::Nothing;
+        let Some(slot) = self.slot() else {
+            return then;
         };
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            egui::Grid::new("equip_grid").num_columns(7).striped(true).show(ui, |ui| {
-                ui.strong("#");
-                ui.strong("Owner");
-                ui.strong("Kind");
-                ui.strong("Slots");
-                ui.strong("Atk");
-                ui.strong("Crit");
-                ui.strong("Abilities (hex)");
-                ui.end_row();
-                for idx in 0..EQUIPMENT_COUNT {
-                    let mut eq = save.equipment(idx);
-                    if eq.occupied == 0 {
-                        continue;
-                    }
-                    ui.label(format!("{:03}", idx));
-                    ui.label(CHARACTER_NAMES.get(eq.owner as usize).copied().unwrap_or("?"));
-                    ui.label(if eq.kind == 0 { "Weapon" } else { "Armor" });
-                    let mut echg = false;
-                    echg |= ui.add(egui::DragValue::new(&mut eq.slots).range(0..=4)).changed();
-                    echg |= ui.add(egui::DragValue::new(&mut eq.attack_power).range(0..=255)).changed();
-                    echg |= ui.add(egui::DragValue::new(&mut eq.crit_bonus).range(0..=100)).changed();
-                    ui.label(format!(
-                        "{:04X} {:04X} {:04X} {:04X}",
-                        eq.abilities[0], eq.abilities[1], eq.abilities[2], eq.abilities[3]
-                    ));
-                    if echg {
-                        save.set_equipment(&eq);
-                        changed = true;
-                    }
-                    ui.end_row();
-                }
-            });
-        });
-        if changed {
-            save.sync_summary_and_checksum();
-            self.dirty = true;
+        let mut any = false;
+        for i in 0..EQUIPMENT_COUNT {
+            let e = slot.save.equipment(i);
+            // The aeons' own equipment and what the menus of the game hide is left out here.
+            if e.occupied == 0 || e.owner >= 7 || e.flags & 2 != 0 {
+                continue;
+            }
+            any = true;
+            let owner = CHARACTER_NAMES[e.owner as usize];
+            let label = format!("{owner}, {}", if e.kind == 0 { "weapon" } else { "armour" });
+            let names: Vec<_> = e.abilities.iter().filter_map(|&a| ability_name(a)).collect();
+            let mut value = if names.is_empty() { "No abilities".to_string() } else { names.join(", ") };
+            let free = (e.slots as usize).saturating_sub(names.len());
+            if free > 0 {
+                value += &format!("   +{free} free");
+            }
+            let help = if e.equipped_by == e.owner { "Worn at the moment. Choose to change it." } else { "Choose to change it." };
+            if rows.action(&label, help, &value) {
+                then = Then::Open(Over::Gear(i));
+            }
         }
+        if !any {
+            rows.heading("Nothing yet", "The party has no equipment that can be seen in the menus.");
+        }
+        then
     }
 
-    fn draw_albhed_tab(&mut self, ui: &mut egui::Ui) {
-        let mut changed = false;
-        let Some(save) = self.current_save_mut() else {
-            return;
+    fn page_collection(&mut self, rows: &mut Rows) -> Then {
+        let mut then = Then::Nothing;
+        let Some(slot) = self.slot_mut() else {
+            return then;
         };
+        let save = &mut slot.save;
         let mut mask = save.al_bhed_flags();
-        ui.heading(format!("Al Bhed Primers ({}/26)", mask.count_ones()));
-        ui.horizontal_wrapped(|ui| {
-            for i in 0..26u32 {
-                let letter = (b'A' + i as u8) as char;
-                let mut known = (mask & (1 << i)) != 0;
-                if ui.checkbox(&mut known, format!("Vol. {:02} ({})", i + 1, letter)).changed() {
-                    if known { mask |= 1 << i; } else { mask &= !(1 << i); }
-                    changed = true;
-                }
+        rows.heading("Al Bhed primers", &format!("{} of 26. Each one translates a letter.", mask.count_ones()));
+        rows.tiles(26, 4, |rows, i, r| {
+            let mut have = mask & (1 << i) != 0;
+            let name = format!("{}   letter {}", i + 1, (b'A' + i as u8) as char);
+            if rows.tile_switch(r, &name, "Underlined primers have been found.", &mut have) {
+                mask ^= 1 << i;
+                save.set_al_bhed_flags(mask);
             }
         });
+        if rows.action("All primers", "Understand every word of Al Bhed.", "Learn the language") {
+            save.unlock_all_al_bhed();
+            then = Then::Say("All 26 primers found.".into());
+        }
+        // The primers have their own bits among the key items.
+        let keys: Vec<usize> = (0..KEY_ITEMS.len()).filter(|i| !(4..30).contains(i) && !KEY_ITEMS[*i].is_empty()).collect();
+        let have = keys.iter().filter(|&&i| save.key_item(i)).count();
+        rows.heading("Key items", &format!("{have} of {}. The story may still expect to hand them out.", keys.len()));
+        rows.tiles(keys.len(), 3, |rows, i, r| {
+            let mut have = save.key_item(keys[i]);
+            if rows.tile_switch(r, KEY_ITEMS[keys[i]], "Underlined key items are in the bag.", &mut have) {
+                save.set_key_item(keys[i], have);
+            }
+        });
+        then
+    }
+
+    fn page_copy(&mut self, rows: &mut Rows) -> Then {
+        let mut then = Then::Nothing;
+        let Some(slot) = self.slot() else {
+            return then;
+        };
+        let mut copy = FfxSave { raw: slot.save.raw.clone(), hd_trailer: slot.save.hd_trailer.clone() };
+        let own = REGIONS.iter().position(|r| r.0 == slot.region).unwrap_or(0);
+        let mut region = self.region.unwrap_or(own);
+        let names = REGIONS.map(|r| r.1);
+        rows.choice("Game version", "The version of the disc that will read the copy. Each sees only its own saves.", &mut region, &names);
+        self.region = Some(region);
+        let region = REGIONS[region].0;
+        rows.space();
+
+        let help = "Adds a copy in a free slot. Nothing is overwritten.";
+        let mut target = None;
+        let game = library::game_card();
+        if let Some(game) = game.filter(|g| !self.cards.iter().any(|c| c.path == *g)) {
+            if rows.action("This game (ffx-pc)", help, "Copy") {
+                target = std::fs::create_dir_all(&game).is_ok().then_some(game);
+            }
+        }
+        for card in self.cards.iter().filter(|c| c.kind != CardKind::Single && c.problem.is_none()) {
+            if rows.action(&card.title, help, "Copy") {
+                target = Some(card.path.clone());
+            }
+        }
+        if rows.action("Another card...", "A .ps2 card image. An emulator has to have formatted it.", "Choose a file") {
+            target = rfd::FileDialog::new().add_filter("Memory card", &["ps2", "mcd", "mc2", "bin"]).pick_file();
+        }
+        if rows.action("Another folder...", "A folder that serves as a memory card.", "Choose a folder") {
+            target = rfd::FileDialog::new().pick_folder();
+        }
+        if rows.action("FFX HD Remaster", "A file such as ffx_001 for the PC version of the remaster.", "Save as...") {
+            if let Some(path) = rfd::FileDialog::new().set_file_name("ffx_001").save_file() {
+                let done = library::backup(&path).and_then(|_| write_hd_save(&path, &mut copy));
+                then = Then::Say(match done {
+                    Ok(()) => format!("Copied to {}.", path.display()),
+                    Err(e) => format!("Not copied: {e:#}"),
+                });
+            }
+        }
+        rows.heading("Advanced", "");
+        if rows.action("Text file (JSON)", "All values in a form that scripts and people can read.", "Save as...") {
+            if let Some(path) = rfd::FileDialog::new().set_file_name("ffx-save.json").save_file() {
+                let done = serde_json::to_string_pretty(&copy.to_snapshot_json())
+                    .map_err(anyhow::Error::from)
+                    .and_then(|s| Ok(std::fs::write(&path, s)?));
+                then = Then::Say(match done {
+                    Ok(()) => format!("Written to {}.", path.display()),
+                    Err(e) => format!("Not written: {e:#}"),
+                });
+            }
+        }
+        if rows.action("From a text file", "Puts the values of such a file into this save. Undo takes them back.", "Open...") {
+            if let Some(path) = rfd::FileDialog::new().add_filter("JSON", &["json"]).pick_file() {
+                let read = || -> Result<SaveSnapshotJson> { Ok(serde_json::from_str(&std::fs::read_to_string(&path)?)?) };
+                then = Then::Say(match (read(), self.slot_mut()) {
+                    (Ok(values), Some(slot)) => {
+                        let index = slot.save.slot();
+                        slot.save.apply_snapshot_json(&values);
+                        slot.save.set_slot(index);
+                        "The values are in this save now.".into()
+                    }
+                    (Err(e), _) => format!("Not read: {e:#}"),
+                    _ => String::new(),
+                });
+            }
+        }
+        if let Some(path) = target {
+            let known = self.cards.iter().position(|c| c.path == path);
+            // add_copy reads the card again, which would drop what is not saved on it.
+            let c = known.unwrap_or_else(|| {
+                self.cards.push(Card::open(&path));
+                self.cards.len() - 1
+            });
+            if self.cards[c].changed() {
+                return Then::Say("Save first: this card has changes that are not saved.".into());
+            }
+            let chosen = self.slot().map(|s| s.dir_name.clone());
+            then = Then::Say(match self.cards[c].add_copy(&copy, region) {
+                Ok(i) => format!("Copied to {}, slot {}.", self.cards[c].title, i as u32 + 1),
+                Err(e) => format!("Not copied: {e:#}"),
+            });
+            if let Some((card, slot)) = self.current.as_mut().filter(|(card, _)| *card == c) {
+                *slot = self.cards[*card].slots.iter().position(|s| Some(&s.dir_name) == chosen.as_ref()).unwrap_or(0);
+            }
+        }
+        then
+    }
+}
+
+/* ---- windows over it ---- */
+
+impl FfxSaveEditorApp {
+    fn window(&mut self, ctx: &egui::Context, over: Over, keys: Keys) -> Then {
+        let screen = ctx.screen_rect();
+        let small = matches!(over, Over::Quit | Over::Conflict(..) | Over::Leave(_));
+        let height = if small { 250.0 } else { screen.height() - 110.0 };
+        let size = vec2((screen.width() - 120.0).min(if small { 720.0 } else { 900.0 }), height);
+        let (title, buttons): (&str, &[&str]) = match &over {
+            Over::Places => ("Travel", &["Close"]),
+            Over::Story => ("Story, advanced", &["Close"]),
+            Over::Member => (CHARACTER_NAMES[self.member], &["Close"]),
+            Over::RawItems => ("Inventory slots", &["Close"]),
+            Over::Gear(_) => ("Equipment", &["Close"]),
+            Over::Ability(..) => ("Ability", &["Close"]),
+            Over::Changes => ("Changes that are not saved", &["Keep", "Take all back", "Save"]),
+            Over::Backups => ("Backups", &["Close"]),
+            Over::Quit => ("Save the changes?", &["Stay", "Do not save", "Save"]),
+            Over::Conflict(..) => ("Changed by another program", &["Cancel", "Read it again", "Overwrite"]),
+            Over::Leave(_) => ("Take it off the list?", &["Keep", "Take off"]),
+        };
+        let mut then = Then::Nothing;
+        let mut nav = std::mem::take(&mut self.over_nav);
+        nav.begin(keys);
+        let fresh = std::mem::take(&mut self.fresh_over);
+        let response = egui::Modal::new(egui::Id::new(("over", self.over.len())))
+            .frame(egui::Frame::NONE)
+            .backdrop_color(egui::Color32::from_black_alpha(120))
+            .show(ctx, |ui| {
+                let (r, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                let p = ui.painter().clone();
+                look::background(&p, r);
+                let top = Rect::from_min_size(r.min, vec2(r.width(), 12.0));
+                look::stroke(&p, top, look::BAND, look::BAND, 0.0, 0.0, 0);
+                let head = Rect::from_min_size(r.min + vec2(0.0, 8.0), vec2(r.width() - 70.0, 54.0));
+                look::stroke(&p, head, look::BLACK, look::BLACK, 0.0, 110.0, 3);
+                look::text(&p, head.min + vec2(22.0, 16.0), Align2::LEFT_CENTER, 17.0, title, look::TEAL, r.width() - 200.0);
+                look::text(&p, head.min + vec2(22.0, 38.0), Align2::LEFT_CENTER, 15.0, &nav.help, look::WHITE, r.width() - 170.0);
+
+                let foot = r.bottom() - 46.0;
+                let each = ((r.width() - 60.0) / buttons.len() as f32).min(260.0);
+                for (i, name) in buttons.iter().enumerate() {
+                    let x = r.right() - 24.0 - each * (buttons.len() - i) as f32;
+                    let place = Rect::from_min_size(pos2(x + 16.0, foot), vec2(each - 16.0, 34.0));
+                    let last = i + 1 == buttons.len() && buttons.len() > 1;
+                    let color = if last { look::GOLD } else { look::WHITE };
+                    // Enter takes the last button where there is nothing to choose.
+                    if look::button(ui, place, name, color, true, 10 + i as i32) || small && last && keys.enter {
+                        then = match (&over, i) {
+                            (_, 0) => Then::Close,
+                            (Over::Changes, 1) => {
+                                self.slot_mut().map(Slot::revert);
+                                Then::Close
+                            }
+                            (Over::Changes | Over::Quit, 2) => Then::Save { force: None },
+                            (Over::Quit, _) => Then::Quit,
+                            (Over::Conflict(c, _), 1) => Then::Reload(*c),
+                            (Over::Conflict(c, s), _) => Then::Save { force: Some((*c, *s)) },
+                            (Over::Leave(path), _) => Then::Forget(path.clone()),
+                            _ => Then::Nothing,
+                        };
+                    }
+                }
+                let body = Rect::from_min_max(pos2(r.left(), head.bottom() + 8.0), pos2(r.right() - 8.0, foot - 10.0));
+                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(body), |ui| {
+                    egui::ScrollArea::vertical().id_salt("over").auto_shrink(false).show(ui, |ui| {
+                        ui.set_width(body.width() - 22.0);
+                        ui.add_space(4.0);
+                        let mut rows = Rows { ui, nav: &mut nav };
+                        let got = self.window_body(&mut rows, &over, fresh);
+                        if !matches!(got, Then::Nothing) {
+                            then = got;
+                        }
+                    });
+                });
+            });
+        self.over_nav = nav;
+        // A click beside the window closes it.
+        if response.should_close() && !fresh && matches!(then, Then::Nothing) && !ctx.wants_keyboard_input() {
+            then = Then::Close;
+        }
+        then
+    }
+
+    fn window_body(&mut self, rows: &mut Rows, over: &Over, fresh: bool) -> Then {
+        match over {
+            Over::Quit => {
+                rows.heading("There are changes that are not in the file yet.", "");
+                return Then::Nothing;
+            }
+            Over::Conflict(..) => {
+                rows.heading("This save is not what it was when it was opened.", "");
+                rows.heading("Most likely the game has saved in the meantime.", "");
+                return Then::Nothing;
+            }
+            Over::Leave(path) => {
+                rows.heading("The file itself stays where it is.", "");
+                rows.heading("", &path.to_string_lossy());
+                return Then::Nothing;
+            }
+            Over::Backups => {
+                let list = library::backups();
+                if list.is_empty() {
+                    rows.heading("Nothing here yet", "The first copy is made when you save.");
+                }
+                for b in list {
+                    let name = b.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    let small = library::ago(b.time);
+                    let help = format!("Put it back: {}", b.path.display());
+                    if rows.line(&name, &small, &help, false) {
+                        return Then::Restore(b);
+                    }
+                }
+                return Then::Nothing;
+            }
+            Over::Places => return self.places(rows, fresh),
+            Over::Ability(index, place) => return self.abilities(rows, *index, *place, fresh),
+            _ => {}
+        }
+        let member = self.member;
+        let Some(slot) = self.slot_mut() else {
+            return Then::Close;
+        };
+        if *over == Over::Changes {
+            for line in slot.changes() {
+                rows.line(&line, "", "Undo takes the last one back.", false);
+            }
+            return Then::Nothing;
+        }
+        let save = &mut slot.save;
+        match over {
+            Over::Story => story_window(rows, save),
+            Over::Member => member_window(rows, save, member),
+            Over::RawItems => raw_items_window(rows, save),
+            Over::Gear(i) => return gear_window(rows, save, *i),
+            _ => {}
+        }
+        Then::Nothing
+    }
+
+    fn places(&mut self, rows: &mut Rows, fresh: bool) -> Then {
+        let mut all = self.all_places;
+        rows.switch("Show", "The stations of the story, or every place that can be loaded.", &mut all, ["Story", "Everything"]);
+        self.all_places = all;
+        let mut search = std::mem::take(&mut self.search);
+        rows.edit("Find", "Type a part of the name.", &mut search, "all places", fresh);
+        let wanted = search.to_lowercase();
+        self.search = search;
+        let Some(slot) = self.slot_mut() else {
+            return Then::Close;
+        };
+        let here = slot.save.location().event_id;
+        let mut then = Then::Nothing;
+        if !all {
+            for p in CHAPTER_PRESETS.iter().filter(|p| p.label.to_lowercase().contains(&wanted)) {
+                let story = p.story_progress.map_or(String::new(), |s| format!("story {s}"));
+                if rows.line(p.label, &story, "Goes there and sets the story to that point. The party stays as it is.", p.event_id == here) {
+                    slot.save.apply_warp_preset(p);
+                    then = Then::Close;
+                }
+            }
+            return then;
+        }
+        for &(event, map, area) in &EVENTS {
+            let name = area_name(area);
+            let small = format!("event {event}   map {map}");
+            if !name.to_lowercase().contains(&wanted) && !small.contains(&wanted) {
+                continue;
+            }
+            if rows.line(name, &small, "Goes there but leaves the story where it is. Some places expect a certain point of it.", event == here) {
+                slot.save.go_to(event, map, 0, area);
+                then = Then::Close;
+            }
+        }
+        then
+    }
+
+    fn abilities(&mut self, rows: &mut Rows, index: usize, place: usize, fresh: bool) -> Then {
+        let mut search = std::mem::take(&mut self.search);
+        rows.edit("Find", "Type a part of the name.", &mut search, "all abilities", fresh);
+        let wanted = search.to_lowercase();
+        self.search = search;
+        let Some(slot) = self.slot_mut() else {
+            return Then::Close;
+        };
+        let mut e = slot.save.equipment(index);
+        let mut chosen = None;
+        if wanted.is_empty() && rows.line("Nothing", "", "Leaves this place free.", e.abilities[place] == SLOT_EMPTY) {
+            chosen = Some(SLOT_EMPTY);
+        }
+        for (i, name) in ABILITIES.iter().enumerate() {
+            let id = ABILITY_BASE + i as u16;
+            if *name != "-" && name.to_lowercase().contains(&wanted) {
+                let twice = e.abilities.iter().enumerate().any(|(p, &a)| p != place && a == id);
+                let small = if twice { "already on it" } else { "" };
+                if rows.line(name, small, "Puts this ability on the equipment.", e.abilities[place] == id) {
+                    chosen = Some(id);
+                }
+            }
+        }
+        let Some(id) = chosen else {
+            return Then::Nothing;
+        };
+        e.abilities[place] = id;
+        if id != SLOT_EMPTY {
+            e.slots = e.slots.max(place as u8 + 1);
+        }
+        slot.save.set_equipment(&e);
+        Then::Close
+    }
+}
+
+/// A number of the save in a row; for the windows with many of them
+macro_rules! value {
+    ($rows:expr, $label:expr, $help:expr, $v:expr, $range:expr) => {{
+        let mut v = $v as i64;
+        let changed = $rows.number($label, $help, &mut v, Number::new($range));
         if changed {
-            save.set_al_bhed_flags(mask);
-            save.sync_summary_and_checksum();
-            self.dirty = true;
+            $v = v as _;
+        }
+        changed
+    }};
+}
+
+fn story_window(rows: &mut Rows, save: &mut FfxSave) {
+    let mut story = save.story_progress();
+    if value!(rows, "Story progress", "The counter the scenes look at. It is 42 at the first sphere and 3210 near the end.", story, 0..=9999) {
+        save.set_story_progress(story);
+    }
+    let mut battles = save.battle_count();
+    if value!(rows, "Battles fought", "Aeons grow with this number.", battles, 0..=999_999) {
+        save.set_battle_count(battles);
+    }
+    let mut yojimbo = save.yojimbo_compatibility();
+    if value!(rows, "Yojimbo's mood", "The higher, the better the attacks he chooses.", yojimbo, 0..=255) {
+        save.set_yojimbo_compatibility(yojimbo);
+    }
+    rows.heading("Exact location", "Travel sets all of it at once");
+    let mut l = save.location();
+    let mut moved = value!(rows, "Event", "The script of the place. The game goes on at this event.", l.event_id, 0..=999);
+    moved |= value!(rows, "Map", "The room. Most events choose it themselves.", l.map, 0..=999);
+    moved |= value!(rows, "Entrance", "Where in the room one stands.", l.entry, 0..=255);
+    moved |= value!(rows, "Place name", area_name(l.area), l.area, 0..=348);
+    if moved {
+        save.go_to(l.event_id, l.map, l.entry, l.area);
+    }
+    rows.heading("File", "");
+    let state = if save.checksum_valid() { "Correct" } else { "Written when you save" };
+    rows.info("Checksum", "The game refuses a save whose checksum is wrong. Saving always writes the right one.", state);
+}
+
+fn member_window(rows: &mut Rows, save: &mut FfxSave, id: usize) {
+    let mut m = save.party_member(id);
+    let mut changed = false;
+    if id >= 8 || id == 7 {
+        let mut name = save.character_name(id);
+        if rows.edit("Name", "The name in the menus and in battle.", &mut name, CHARACTER_NAMES[id], false) {
+            save.set_character_name(id, &name);
         }
     }
-
-    fn draw_convert_tab(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Cross-Format Conversion");
-        ui.label("Export the currently selected slot to PCSX2 (.ps2), ffx-pc card folder, or FFX HD Remaster PC (ffx_001).");
-        ui.horizontal(|ui| {
-            ui.label("Target Region:");
-            for (r, name) in [
-                (SaveRegion::Pal, "PAL (SCES-50490)"),
-                (SaveRegion::Usa, "USA (SLUS-20312)"),
-                (SaveRegion::JpIntl, "JP-Intl (SLPS-25088)"),
-                (SaveRegion::Jp, "JP (SLPS-25050)"),
-                (SaveRegion::KoreaIntl, "Korea-Intl (SLPM-67513)"),
-            ] {
-                ui.selectable_value(&mut self.export_region, r, name);
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.label("Target Slot (0..98):");
-            ui.add(egui::DragValue::new(&mut self.export_slot).range(0..=98));
-        });
-        ui.separator();
-
-        let region = self.export_region;
-        let slot = self.export_slot;
-        ui.horizontal(|ui| {
-            if ui.button("Export to ffx-pc Card Folder...").clicked() {
-                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                    if let Some(s) = self.current_save_mut() {
-                        let mut copy = s.clone();
-                        match write_card_dir_save(&dir, region, slot, &mut copy) {
-                            Ok(p) => self.status = format!("Exported ffx-pc save: {}", p.display()),
-                            Err(e) => self.status = format!("Export error: {e:#}"),
-                        }
-                    }
-                }
-            }
-            if ui.button("Inject into PCSX2 .ps2 Card...").clicked() {
-                if let Some(ps2_path) = rfd::FileDialog::new()
-                    .add_filter("PCSX2 Memory Card", &["ps2", "mcd"])
-                    .pick_file()
-                {
-                    if let Some(s) = self.current_save_mut() {
-                        let mut copy = s.clone();
-                        match Ps2MemCard::open(&ps2_path).and_then(|mut mc| {
-                            let d = mc.write_ffx_save(region, slot, &mut copy)?;
-                            mc.save(&ps2_path)?;
-                            Ok(d)
-                        }) {
-                            Ok(d) => self.status = format!("Injected {} into {}", d, ps2_path.display()),
-                            Err(e) => self.status = format!("Inject error: {e:#}"),
-                        }
-                    }
-                }
-            }
-            if ui.button("Export to FFX HD Remaster PC...").clicked() {
-                if let Some(hd_path) = rfd::FileDialog::new()
-                    .set_file_name(format!("ffx_{:03}", slot + 1))
-                    .save_file()
-                {
-                    if let Some(s) = self.current_save_mut() {
-                        let mut copy = s.clone();
-                        match write_hd_save(&hd_path, &mut copy) {
-                            Ok(()) => self.status = format!("Exported FFX HD PC save: {}", hd_path.display()),
-                            Err(e) => self.status = format!("Export error: {e:#}"),
-                        }
-                    }
-                }
+    if id < 8 {
+        let mut mode = (m.overdrive_mode as usize).min(OVERDRIVE_MODES.len() - 1);
+        if rows.choice("Overdrive mode", "What fills the gauge.", &mut mode, &OVERDRIVE_MODES) {
+            m.overdrive_mode = mode as u8;
+            m.learned_mode_mask |= 1 << mode;
+            changed = true;
+        }
+        rows.heading("Overdrive modes learned", "");
+        rows.tiles(OVERDRIVE_MODES.len(), 4, |rows, i, r| {
+            let mut have = m.learned_mode_mask & (1 << i) != 0;
+            if rows.tile_switch(r, OVERDRIVE_MODES[i], "Underlined modes can be chosen in the menu.", &mut have) {
+                m.learned_mode_mask ^= 1 << i;
+                changed = true;
             }
         });
     }
+    rows.heading("At the moment", "");
+    changed |= value!(rows, "HP now", "0 is knocked out.", m.hp, 0..=99_999);
+    changed |= value!(rows, "MP now", "What is left.", m.mp, 0..=9999);
+    if id < 8 {
+        changed |= value!(rows, "AP", "All that was ever earned.", m.ap, 0..=999_999_999);
+        changed |= value!(rows, "AP to next level", "Counted towards the next sphere level.", m.next_ap, 0..=999_999);
+        changed |= value!(rows, "Sphere levels used", "Steps already taken on the Sphere Grid.", m.sphere_levels_used, 0..=255);
+    }
+    rows.heading("Base values", "before Sphere Grid and equipment. The game adds those when it loads.");
+    changed |= value!(rows, "Base HP", "", m.base_hp, 0..=99_999);
+    changed |= value!(rows, "Base MP", "", m.base_mp, 0..=9999);
+    for (i, (name, _)) in STATS.iter().enumerate() {
+        changed |= value!(rows, &format!("Base {}", name.to_lowercase()), "", m.base_stats[i], 0..=255);
+    }
+    rows.heading("Records", "");
+    changed |= value!(rows, "Battles", "", m.battles, 0..=999_999);
+    changed |= value!(rows, "Enemies defeated", "", m.kills, 0..=999_999);
+    changed |= value!(rows, "Times knocked out", "", m.knockouts, 0..=999_999);
+    rows.heading("Party flags", "The story sets them. Wrong ones can block a scene.");
+    for (bit, label) in [(0, "In the party"), (4, "Has joined once"), (2, "Cannot be swapped")] {
+        let mut on = m.party_flags & (1 << bit) != 0;
+        if rows.switch(label, "", &mut on, ON_OFF) {
+            m.party_flags ^= 1 << bit;
+            changed = true;
+        }
+    }
+    if changed {
+        save.set_party_member(&m);
+    }
+}
+
+fn raw_items_window(rows: &mut Rows, save: &mut FfxSave) {
+    rows.heading("Slot, item number and count", "8192 is the first item; 255 marks a free slot");
+    rows.tiles(ITEM_SLOT_COUNT * 2, 2, |rows, i, r| {
+        let mut it = save.item(i / 2);
+        let changed = if i % 2 == 0 {
+            let mut id = it.id as i64;
+            let name = format!("{}   {}", i / 2 + 1, if it.count > 0 { item_name(it.id) } else { "free" });
+            let c = rows.tile_number(r, &name, "The number of the item.", &mut id, Number::new(0..=0xFFFF));
+            it.id = id as u16;
+            c
+        } else {
+            let mut n = it.count as i64;
+            let c = rows.tile_number(r, "Count", "More than 99 confuses the menus.", &mut n, Number::new(0..=255));
+            it.count = n as u8;
+            c
+        };
+        if changed {
+            save.set_item(i / 2, it.id, it.count);
+        }
+    });
+}
+
+fn gear_window(rows: &mut Rows, save: &mut FfxSave, index: usize) -> Then {
+    let mut then = Then::Nothing;
+    let mut e = save.equipment(index);
+    let mut changed = false;
+    let kind = if e.kind == 0 { "Weapon" } else { "Armour" };
+    let owner = CHARACTER_NAMES.get(e.owner as usize).copied().unwrap_or("?");
+    rows.info("Belongs to", "", &format!("{owner}, {}", kind.to_lowercase()));
+    changed |= value!(rows, "Slots", "How many abilities fit on it.", e.slots, 0..=4);
+    for i in 0..4 {
+        let name = ability_name(e.abilities[i]);
+        if i < e.slots as usize || name.is_some() {
+            let help = "Choose another ability. The game renames the equipment when it is customized there.";
+            if rows.action(&format!("Ability {}", i + 1), help, name.unwrap_or("Free")) {
+                then = Then::Open(Over::Ability(index, i));
+            }
+        }
+    }
+    rows.heading("Advanced", "");
+    changed |= value!(rows, "Attack power", "16 for almost everything.", e.attack_power, 0..=255);
+    changed |= value!(rows, "Critical bonus", "Per cent added to the chance of a critical hit.", e.crit_bonus, 0..=100);
+    changed |= value!(rows, "Damage formula", "1 is the usual one.", e.damage_formula, 0..=255);
+    for (bit, label, help) in [
+        (0, "Cannot be sold", "Also not thrown away after a battle."),
+        (2, "Celestial weapon", "The game treats it as one of the legendary weapons."),
+        (3, "Cannot be customized", "No abilities can be added in the game."),
+    ] {
+        let mut on = e.flags & (1 << bit) != 0;
+        if rows.switch(label, help, &mut on, ON_OFF) {
+            e.flags ^= 1 << bit;
+            changed = true;
+        }
+    }
+    if changed {
+        save.set_equipment(&e);
+    }
+    then
 }
 
 pub fn run_gui(initial_path: Option<PathBuf>) -> Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1080.0, 720.0])
-            .with_min_inner_size([820.0, 520.0]),
+            .with_inner_size([1280.0 * U + 160.0, 760.0])
+            .with_min_inner_size([860.0, 560.0]),
         ..Default::default()
     };
     eframe::run_native(
         "FFX Save Editor",
         options,
-        Box::new(move |_cc| Ok(Box::new(FfxSaveEditorApp::new(initial_path)))),
+        Box::new(move |cc| {
+            look::setup(&cc.egui_ctx);
+            Ok(Box::new(FfxSaveEditorApp::new(initial_path)))
+        }),
     )
     .map_err(|e| anyhow::anyhow!("eframe error: {e}"))
 }

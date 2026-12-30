@@ -4,3 +4,6 @@ pub mod ffx_hd;
 pub mod gui;
 pub mod mc_ps2;
 pub mod save;
+pub mod library;
+pub mod look;
+pub mod psu;

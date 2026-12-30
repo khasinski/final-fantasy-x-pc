@@ -4,6 +4,7 @@
 //! layout and `TkCalcCrc16` checksum as PS2 PAL/International saves, followed by an optional
 //! 0x430-byte PC extension trailer (total 0x6928 = 26,920 bytes on Steam).
 
+use crate::psu;
 use crate::save::{FfxSave, SAVE_FILE_SIZE};
 use anyhow::{bail, Context, Result};
 use std::fs;
@@ -23,6 +24,9 @@ pub fn is_ffx_hd_or_raw_save(path: &Path) -> bool {
 }
 
 pub fn read_hd_or_raw_save(path: &Path) -> Result<FfxSave> {
+    if psu::is_psu(path) {
+        return FfxSave::from_bytes(&psu::read(path)?);
+    }
     let bytes =
         fs::read(path).with_context(|| format!("Failed to read {}", path.display()))?;
     if bytes.len() < SAVE_FILE_SIZE {
@@ -47,6 +51,9 @@ pub fn write_hd_save(path: &Path, save: &mut FfxSave) -> Result<()> {
 
 pub fn write_raw_save(path: &Path, save: &mut FfxSave) -> Result<()> {
     let bytes = save.to_ps2_bytes();
+    if psu::is_psu(path) {
+        return psu::write(path, &bytes);
+    }
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)?;
