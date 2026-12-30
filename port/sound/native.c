@@ -613,16 +613,26 @@ static void applyVoiceVol(int core, int hwVoice, int vel, int toneVol, int toneP
     u16 vl = 0, vr = 0;
 
     if (!muted) {
-        /* SPU2 polyphonic headroom: ~0x0FFF max for BGM (Core 0), ~0x17FF for SE (Core 1) */
-        double maxVol = core ? 6000.0 : 4095.0;
+        /* Match IOPSOUND.IRX voice gain: ~0x2FFF max for BGM (Core 0), ~5900 for SE (Core 1). */
+        double maxVol = core ? 5900.0 : 12287.0;
         double gain = ((double)vel / 127.0) * ((double)(toneVol ? toneVol : 127) / 127.0) *
                       ((double)trkVol / 127.0) * ((double)trkExp / 127.0) * ((double)masterVol / 127.0);
         int effPan = trkPan + (tonePan - 64);
+        double lGain, rGain;
+        double l, r;
+
         if (effPan < 0) effPan = 0;
         if (effPan > 127) effPan = 127;
-        double p = (double)effPan / 127.0;
-        double l = gain * (p <= 0.5 ? 1.0 : (1.0 - p) * 2.0) * maxVol;
-        double r = gain * (p >= 0.5 ? 1.0 : p * 2.0) * maxVol;
+        /* Both 63 (0x3F, SEP_PAN_CENTER) and 64 (0x40) are exact center (L == R). */
+        if (effPan <= 63) {
+            lGain = 1.0;
+            rGain = (double)effPan / 63.0;
+        } else {
+            lGain = (double)(127 - effPan) / 63.0;
+            rGain = 1.0;
+        }
+        l = gain * lGain * maxVol;
+        r = gain * rGain * maxVol;
 
         if (l > 16383.0) l = 16383.0;
         if (r > 16383.0) r = 16383.0;
