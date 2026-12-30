@@ -870,6 +870,61 @@ static void imageData(const u8 *data, u32 bytes)
             return;
         }
     }
+    /* Fast path for uniform 16x16 24-bit block fills (e.g. op_zbuf_fill / op_vram_fill_rgb
+     * which clears VRAM via ~187 separate 16x16 PSMZ24/PSMCT24 transfers per frame).
+     * In GS 24-bit layout, 16x16 at (0,0) is a bijection onto 4 contiguous blocks:
+     * (dbp + (psm >= PSMZ32 ? 24 : 0) + 0..3) & 0x3FFF. */
+    if (!dx && !dy && !s_X && !s_Y && !s_BlockCount &&
+        w == 16 && (s_TrxReg >> 32 & 4095) == 16 && s_Left == 256 && bytes >= 768 &&
+        (psm == PSMZ24 || psm == PSMCT24)) {
+        u32 v = (u32)data[0] | ((u32)data[1] << 8) | ((u32)data[2] << 16);
+        int uniform = 1;
+        if (v == 0) {
+            u64 acc = 0;
+            for (u32 k = 0; k < 768; k += 8) {
+                u64 w8;
+                memcpy(&w8, data + k, 8);
+                acc |= w8;
+            }
+            uniform = (acc == 0);
+        } else {
+            for (u32 k = 3; k < 768; k += 3) {
+                if (data[k] != (u8)v || data[k + 1] != (u8)(v >> 8) || data[k + 2] != (u8)(v >> 16)) {
+                    uniform = 0;
+                    break;
+                }
+            }
+        }
+        if (uniform) {
+            static u32 kMask24[64];
+            if (!kMask24[0]) {
+                for (u32 k = 0; k < 64; k++) kMask24[k] = 0x00FFFFFFu;
+            }
+            static const FfxFileSource kNoSource = { -1, -1, 0 };
+            restoreRectangle(psm, dbp, dbw, 0, 0, 16, 16);
+            u32 base = (psm >= PSMZ32) ? 24u : 0u;
+            FfxBlockWrite writes[4];
+            GsPages writtenPages = { 0 };
+            for (u32 b = 0; b < 4; b++) {
+                u32 blk = (dbp + base + b) & 0x3FFFu;
+                u32 *dst = gsMemory + blk * 64;
+                for (u32 k = 0; k < 64; k++) {
+                    dst[k] = (dst[k] & 0xFF000000u) | v;
+                }
+                u32 page = blk / 32;
+                writtenPages.bits[page / 64] |= 1ull << (page % 64);
+                writes[b].block = blk;
+                writes[b].mask = kMask24;
+                texturePatch(blk, dst, kMask24, kNoSource);
+            }
+            clutCacheInvalidatePages(&writtenPages);
+            if (frontModule()) {
+                frontModule()->written(writes, 4);
+            }
+            s_Left = 0;
+            return;
+        }
+    }
     if (!s_X && !s_Y) {
         ffxFileSpan(data, &s_PatchSource);
         restoreRectangle(psm, dbp, dbw, dx, dy, w, s_TrxReg >> 32 & 4095);
