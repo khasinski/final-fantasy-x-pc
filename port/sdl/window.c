@@ -767,6 +767,20 @@ static void padOnMain(void *arg)
             buttons |= (u16)(1 << i);
         }
     }
+    {
+        /* Dedicated Soft reset binding: hold ~0.5s (25 vsyncs) to send L1+R1+L2+R2+Start+Select. */
+        static int softResetHeld;
+        int srDown = (sdlSettings.softResetKey > 0 && down[sdlSettings.softResetKey]) ||
+                     (sdlSettings.softResetPad >= 0 && pressed(sdlSettings.softResetPad));
+
+        if (srDown) {
+            if (++softResetHeld >= 25) {
+                buttons |= (u16)((1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 8) | (1 << 11));
+            }
+        } else {
+            softResetHeld = 0;
+        }
+    }
     if (s_Release && buttons) {
         return;
     }

@@ -105,9 +105,12 @@ void ffxPadVsync(void)
 #endif
     if (ffxFeatures.cutsceneSkip) {
         /* Hold Start (bit 11) + Select (bit 8) for ~0.5s (25 vsyncs) to toggle cutscene skip.
-         * Swallow both buttons while held together so Start does not pause the game. */
+         * Swallow both buttons while held together so Start does not pause the game,
+         * EXCEPT when L1+R1+L2+R2 (bits 0..3) are also held for native PS2 soft reset. */
+        enum { SOFT_RESET_SHOULDERS = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) };
         static int comboHeld, comboFired;
-        int both = ((s_Buttons & ((1 << 8) | (1 << 11))) == ((1 << 8) | (1 << 11)));
+        int softReset = ((s_Buttons & SOFT_RESET_SHOULDERS) == SOFT_RESET_SHOULDERS);
+        int both = !softReset && ((s_Buttons & ((1 << 8) | (1 << 11))) == ((1 << 8) | (1 << 11)));
 
         if (both) {
             s_Buttons &= (u16)~((1 << 8) | (1 << 11));

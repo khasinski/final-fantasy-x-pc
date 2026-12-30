@@ -198,6 +198,19 @@ static void binding(void)
     menuInput(&m, MENU_CONFIRM);
     menuInput(&m, MENU_BACK);
     CHECK(m.open && !m.capturing);
+
+    /* Dedicated Soft reset row at the end of Controls: unbound by default, supports key & pad, Delete clears */
+    menuSelect(&m, menuRows(MENU_CONTROLS) - 1, 0);
+    menuRow(&m, m.row, &r);
+    CHECK(!strcmp(r.label, "Soft reset") && !strcmp(r.value, "None / None"));
+    menuInput(&m, MENU_CONFIRM);
+    CHECK(m.capturing && menuBindKey(&m, SDL_SCANCODE_R) && !m.capturing);
+    CHECK(m.s.softResetKey == SDL_SCANCODE_R);
+    menuInput(&m, MENU_CONFIRM);
+    CHECK(m.capturing && menuBindPad(&m, SDL_GAMEPAD_BUTTON_LEFT_STICK) && !m.capturing);
+    CHECK(m.s.softResetPad == SDL_GAMEPAD_BUTTON_LEFT_STICK);
+    menuInput(&m, MENU_CLEAR);
+    CHECK(m.s.softResetKey == SDL_SCANCODE_UNKNOWN && m.s.softResetPad == PAD_UNBOUND);
 }
 
 static void file(void)
@@ -216,7 +229,8 @@ static void file(void)
     a.dbgEngineDebug = 1, a.dbgEffectDebug = 1, a.dbgMenuDebugHud = 1,
     a.dbgBlitzCheats = 1, a.dbgInvincible = 1, a.dbgFreeMp = 1, a.dbgAlwaysCrit = 1,
     a.dbgFixedDamage = 2, a.dbgApGil100x = 1, a.dbgRareSteal = 1, a.dbgFirstStrike = 1,
-    a.keys[3] = SDL_SCANCODE_P, a.pads[1] = SDL_GAMEPAD_BUTTON_GUIDE;
+    a.keys[3] = SDL_SCANCODE_P, a.pads[1] = SDL_GAMEPAD_BUTTON_GUIDE,
+    a.softResetKey = SDL_SCANCODE_R, a.softResetPad = SDL_GAMEPAD_BUTTON_RIGHT_STICK;
     strcpy(a.disc, "/tmp/With spaces = and \xC5\x82/game.iso");
     CHECK(settingsSave(&a, path) == 0);
     CHECK(settingsLoad(&b, path) == 0);

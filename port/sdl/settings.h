@@ -15,8 +15,8 @@ enum { FPS_ORIGINAL, FPS_60, FPS_120, FPS_144, FPS_MONITOR, FPS_COUNT };
 enum { ASPECT_COUNT = 5, RESOLUTION_COUNT = 5 };
 enum { SPEED_COUNT = 6, VOLUME_STEPS = 20, VIBRATION_STEPS = 4, ENCOUNTERS_COUNT = 3, FIXED_DAMAGE_COUNT = 3 };
 enum { PROMPTS_AUTO, PROMPTS_PLAYSTATION, PROMPTS_XBOX, PROMPTS_NINTENDO, PROMPTS_KEYBOARD, PROMPTS_COUNT };
-/* Entries of pads[] besides SDL_GamepadButton: the triggers */
-enum { PAD_LEFT_TRIGGER = 1000, PAD_RIGHT_TRIGGER };
+/* Entries of pads[] besides SDL_GamepadButton: the triggers and unbound sentinel */
+enum { PAD_UNBOUND = -1, PAD_LEFT_TRIGGER = 1000, PAD_RIGHT_TRIGGER };
 
 typedef struct Settings {
     int aspect;                 /* FFX_ASPECT_* of platform.h */
@@ -43,6 +43,8 @@ typedef struct Settings {
     int dbgBlitzCheats, dbgInvincible, dbgFreeMp, dbgAlwaysCrit, dbgFixedDamage, dbgApGil100x, dbgRareSteal, dbgFirstStrike;
     int keys[PAD_KEYS];         /* scancodes: libpad's 16 buttons, then both ends of right x, right y, left x, left y */
     int pads[PAD_BUTTONS];      /* SDL_GamepadButton or PAD_*_TRIGGER */
+    int softResetKey;           /* SDL_Scancode or 0 (unbound); hold ~0.5s for PS2 soft reset */
+    int softResetPad;           /* SDL_GamepadButton, PAD_*_TRIGGER, or PAD_UNBOUND (-1) */
     char disc[SETTINGS_PATH];   /* "": ask */
 } Settings;
 

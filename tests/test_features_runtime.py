@@ -197,6 +197,31 @@ def test_load_save_quicksave_quickload_autosave(ffx, disc, tmp):
     print("PASS: after Load Game (g_TkMenuMainMode=0x100000), autosave, quicksave, and quickload work")
 
 
+def test_soft_reset_with_cutscene_skip(ffx, disc, tmp):
+    """Holding L1+R1+L2+R2+Start+Select with --cutscene-skip triggers PS2 soft reset
+    without Start+Select being swallowed by cutscene skip."""
+    card = tmp / "card_sr"
+    card.mkdir()
+    pad = tmp / "soft_reset.pad"
+    pad.write_text(
+        "1400 4 START\n1570 4 DOWN\n1610 4 CROSS EVERY=60 UNTIL=2020\n"
+        "2180 40 L1 R1 L2 R2 START SELECT\n"
+    )
+    res = subprocess.run([
+        ffx, "--disc", disc, "--card", str(card), "--renderer", "null", "--sound", "null",
+        "--clock", "20260101120000", "--cutscene-skip", "--probe", "event:72", "--probe-at", "2050",
+        "--pad", str(pad), "--vsyncs", "2500", "--hang", "30"
+    ], capture_output=True, text=True)
+    assert res.returncode == 0, f"soft reset run failed (rc={res.returncode}):\n{res.stderr[-1000:]}"
+    log = res.stderr
+    assert "cutscene skip: active" not in log, f"soft reset combo erroneously triggered cutscene skip:\n{log[-1000:]}"
+    after_probe = log.split("probe ready event:72", 1)[1]
+    assert "event: 0" in after_probe or "event: 23" in after_probe or "event: 348" in after_probe, (
+        f"PS2 soft reset did not trigger after L1+R1+L2+R2+Start+Select:\n{after_probe[-1000:]}"
+    )
+    print("PASS: L1+R1+L2+R2+Start+Select triggers PS2 soft reset with --cutscene-skip enabled")
+
+
 def main():
     if len(sys.argv) < 2:
         print("usage: test_features_runtime.py <ffx_binary>", file=sys.stderr)
@@ -206,6 +231,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="ffx_feat_test_") as td:
         tmp = Path(td)
         test_boot_preserves_autosave(ffx, disc, tmp)
+        test_soft_reset_with_cutscene_skip(ffx, disc, tmp)
         test_load_save_quicksave_quickload_autosave(ffx, disc, tmp)
         test_new_game_cutscene_skip_and_autosave(ffx, disc, tmp)
 

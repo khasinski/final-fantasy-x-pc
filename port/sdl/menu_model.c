@@ -199,7 +199,7 @@ int menuRows(int page)
 
     choices(page, &count);
     if (page == MENU_CONTROLS) {
-        return count + PAD_KEYS;
+        return count + PAD_KEYS + 1;
     }
     if (page == MENU_DEBUG) {
         return count + DEBUG_ACTIONS;
@@ -278,6 +278,9 @@ static const char *padName(int button, int style)
                                style == PROMPTS_NINTENDO ? nintendoNames : genericNames;
     const char *name;
 
+    if (button == PAD_UNBOUND) {
+        return "None";
+    }
     if (button == PAD_LEFT_TRIGGER) {
         return style == PROMPTS_PLAYSTATION ? "L2" : style == PROMPTS_XBOX ? "LT" : style == PROMPTS_NINTENDO ? "ZL" : "Left trigger";
     }
@@ -293,8 +296,13 @@ static const char *padName(int button, int style)
 
 static const char *keyName(int scancode)
 {
+    const char *name;
+
+    if (scancode == SDL_SCANCODE_UNKNOWN) {
+        return "None";
+    }
     /* the name in the keyboard's layout, else the American one */
-    const char *name = SDL_GetKeyName(SDL_GetKeyFromScancode((SDL_Scancode)scancode, SDL_KMOD_NONE, false));
+    name = SDL_GetKeyName(SDL_GetKeyFromScancode((SDL_Scancode)scancode, SDL_KMOD_NONE, false));
 
     if (!name || !*name) {
         name = SDL_GetScancodeName((SDL_Scancode)scancode);
@@ -324,19 +332,33 @@ void menuRow(const Menu *m, int row, MenuRow *r)
             r->chosen ^= swap;
         }
     } else if (m->page == MENU_CONTROLS) {
-        index = s_Order[row - count];
-        r->label = settingsPadNames[index];
-        r->kind = MENU_ROW_BIND;
-        r->help = "Press Confirm, then the new key or button. Delete restores the default.";
-        if (m->capturing && row == m->row) {
-            r->value = index < PAD_BUTTONS ? "Press a key or button..." : "Press a key...";
-            r->help = "Escape keeps the old one.";
-        } else if (index < PAD_BUTTONS) {
-            snprintf(value, sizeof(value), "%s / %s", keyName(m->s.keys[index]), padName(m->s.pads[index], menuPromptStyle(m)));
-            r->value = value;
+        if (row - count == PAD_KEYS) {
+            r->label = "Soft reset";
+            r->kind = MENU_ROW_BIND;
+            r->help = "Hold ~0.5s in-game to soft reset (L1+R1+L2+R2+Start+Select). Delete clears.";
+            if (m->capturing && row == m->row) {
+                r->value = "Press a key or button...";
+                r->help = "Escape keeps the old one.";
+            } else {
+                snprintf(value, sizeof(value), "%s / %s", keyName(m->s.softResetKey),
+                         padName(m->s.softResetPad, menuPromptStyle(m)));
+                r->value = value;
+            }
         } else {
-            snprintf(value, sizeof(value), "%s", keyName(m->s.keys[index]));
-            r->value = value;
+            index = s_Order[row - count];
+            r->label = settingsPadNames[index];
+            r->kind = MENU_ROW_BIND;
+            r->help = "Press Confirm, then the new key or button. Delete restores the default.";
+            if (m->capturing && row == m->row) {
+                r->value = index < PAD_BUTTONS ? "Press a key or button..." : "Press a key...";
+                r->help = "Escape keeps the old one.";
+            } else if (index < PAD_BUTTONS) {
+                snprintf(value, sizeof(value), "%s / %s", keyName(m->s.keys[index]), padName(m->s.pads[index], menuPromptStyle(m)));
+                r->value = value;
+            } else {
+                snprintf(value, sizeof(value), "%s", keyName(m->s.keys[index]));
+                r->value = value;
+            }
         }
     } else if (m->page == MENU_DEBUG) {
         const DebugActionRow *a = &s_DebugActions[row - count];
@@ -489,6 +511,8 @@ static void restore(Menu *m)
     if (m->page == MENU_CONTROLS) {
         memcpy(m->s.keys, settingsDefaults.keys, sizeof(m->s.keys));
         memcpy(m->s.pads, settingsDefaults.pads, sizeof(m->s.pads));
+        m->s.softResetKey = settingsDefaults.softResetKey;
+        m->s.softResetPad = settingsDefaults.softResetPad;
     }
     if (m->page == MENU_DISC) {
         *m->s.disc = 0;
@@ -515,6 +539,11 @@ static int bind(Menu *m, int *all, int count, int index, int value)
     return 1;
 }
 
+static int isSoftResetRow(const Menu *m)
+{
+    return m->page == MENU_CONTROLS && m->row == CONTROLS + PAD_KEYS;
+}
+
 static int bindIndex(const Menu *m)
 {
     return m->page == MENU_CONTROLS && m->row >= CONTROLS && m->row < CONTROLS + PAD_KEYS ? s_Order[m->row - CONTROLS] : -1;
@@ -529,12 +558,29 @@ int menuBindKey(Menu *m, int scancode)
         scancode == SDL_SCANCODE_F10 || scancode == SDL_SCANCODE_F11 || scancode == SDL_SCANCODE_TAB || scancode <= 0) {
         return 0;
     }
+    if (isSoftResetRow(m)) {
+        *m->status = 0;
+        m->s.softResetKey = scancode;
+        m->capturing = 0;
+        changed(m);
+        return 1;
+    }
     return bind(m, m->s.keys, PAD_KEYS, bindIndex(m), scancode);
 }
 
 int menuBindPad(Menu *m, int button)
 {
-    if (!m->capturing || bindIndex(m) >= PAD_BUTTONS || button == SDL_GAMEPAD_BUTTON_GUIDE) {
+    if (!m->capturing || button == SDL_GAMEPAD_BUTTON_GUIDE) {
+        return 0;
+    }
+    if (isSoftResetRow(m)) {
+        *m->status = 0;
+        m->s.softResetPad = button;
+        m->capturing = 0;
+        changed(m);
+        return 1;
+    }
+    if (bindIndex(m) >= PAD_BUTTONS) {
         return 0;
     }
     return bind(m, m->s.pads, PAD_BUTTONS, bindIndex(m), button);
@@ -637,11 +683,18 @@ void menuInput(Menu *m, MenuInput input)
         m->open = 0;
         break;
     case MENU_CLEAR:
-        index = bindIndex(m);
-        if (index >= 0) {
-            bind(m, m->s.keys, PAD_KEYS, index, settingsDefaults.keys[index]);
-            if (index < PAD_BUTTONS) {
-                bind(m, m->s.pads, PAD_BUTTONS, index, settingsDefaults.pads[index]);
+        if (isSoftResetRow(m)) {
+            *m->status = 0;
+            m->s.softResetKey = settingsDefaults.softResetKey;
+            m->s.softResetPad = settingsDefaults.softResetPad;
+            changed(m);
+        } else {
+            index = bindIndex(m);
+            if (index >= 0) {
+                bind(m, m->s.keys, PAD_KEYS, index, settingsDefaults.keys[index]);
+                if (index < PAD_BUTTONS) {
+                    bind(m, m->s.pads, PAD_BUTTONS, index, settingsDefaults.pads[index]);
+                }
             }
         }
         break;

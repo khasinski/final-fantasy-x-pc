@@ -34,6 +34,8 @@ const Settings settingsDefaults = {
         SDL_GAMEPAD_BUTTON_LEFT_STICK, SDL_GAMEPAD_BUTTON_RIGHT_STICK, SDL_GAMEPAD_BUTTON_START, SDL_GAMEPAD_BUTTON_DPAD_UP,
         SDL_GAMEPAD_BUTTON_DPAD_RIGHT, SDL_GAMEPAD_BUTTON_DPAD_DOWN, SDL_GAMEPAD_BUTTON_DPAD_LEFT,
     },
+    .softResetKey = SDL_SCANCODE_UNKNOWN,
+    .softResetPad = PAD_UNBOUND,
 };
 
 typedef struct Number {
@@ -90,6 +92,14 @@ static void set(Settings *s, const char *name, const char *text)
         if (!strcmp(name, s_Numbers[i].name) && value >= 0 && value <= s_Numbers[i].max) {
             *(int *)((char *)s + s_Numbers[i].offset) = (int)value;
         }
+    }
+    if (!strcmp(name, "key Soft reset") && (value == SDL_SCANCODE_UNKNOWN || validKey((int)value))) {
+        s->softResetKey = (int)value;
+        return;
+    }
+    if (!strcmp(name, "pad Soft reset") && (value == PAD_UNBOUND || validPad((int)value))) {
+        s->softResetPad = (int)value;
+        return;
     }
     for (i = 0; i < PAD_KEYS; i++) {
         if (!strncmp(name, "key ", 4) && !strcmp(name + 4, settingsPadNames[i]) && validKey((int)value)) {
@@ -156,6 +166,8 @@ int settingsSave(const Settings *s, const char *path)
     for (i = 0; i < PAD_BUTTONS; i++) {
         ok &= SDL_IOprintf(f, "pad %s = %d\n", settingsPadNames[i], s->pads[i]) > 0;
     }
+    ok &= SDL_IOprintf(f, "key Soft reset = %d\n", s->softResetKey) > 0;
+    ok &= SDL_IOprintf(f, "pad Soft reset = %d\n", s->softResetPad) > 0;
     ok &= SDL_CloseIO(f);
     if (!ok || !SDL_RenamePath(temporary, path)) {
         SDL_RemovePath(temporary);
