@@ -2226,21 +2226,29 @@ static void hwWritten(const FfxBlockWrite *blocks, u32 count)
     for (u32 i = 0; i < count; i++) {
         u32 page = blocks[i].block / 32;
         u64 bit = 1ull << (page % 64);
+        int touchesRgb = 1;
+        if (blocks[i].mask) {
+            u32 rgbMask = 0;
+            for (int k = 0; k < 64; k++) {
+                rgbMask |= blocks[i].mask[k] & 0x00FFFFFFu;
+            }
+            touchesRgb = (rgbMask != 0);
+        }
         s_PageGen[page] = s_GsWriteGen;
+        /* High-byte-only uploads (PSMT8H / PSMT4HL / PSMT4HH, mask only in bits 24..31)
+         * share GS pages with PSMCT24/PSMZ24 frame/depth buffers without touching RGB.
+         * Invalidate the texture cache via s_PageGen, but keep GPU RGB render targets live
+         * so stale gsMemory (e.g. from an earlier hwRead during pause/menu) is not displayed. */
+        if (!touchesRgb) {
+            continue;
+        }
         s_CpuDirtyPages.bits[page / 64] |= bit;
         s_DrawnPages.bits[page / 64] &= ~bit;
         s_RtDrawnPageMask[page / 64] &= ~bit;
-    }
-    /* Mark any RT whose base page was overwritten by CPU DMA as needing upload */
-    for (int r = 0; r < MAX_RTS; r++) {
-        if (s_RTs[r].valid) {
-            u32 basePage = s_RTs[r].fbp / 32u;
-            for (u32 i = 0; i < count; i++) {
-                if (blocks[i].block / 32u == basePage) {
-                    s_RTs[r].drawn = 0;
-                    s_RTs[r].cpuDirty = 1;
-                    break;
-                }
+        for (int r = 0; r < MAX_RTS; r++) {
+            if (s_RTs[r].valid && s_RTs[r].fbp / 32u == page) {
+                s_RTs[r].drawn = 0;
+                s_RTs[r].cpuDirty = 1;
             }
         }
     }
