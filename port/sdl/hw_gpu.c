@@ -2250,8 +2250,10 @@ static void hwDrawVertices(const GsState *s, u32 stateGen, const u32 *palette, u
         }
     }
 
-    int magLin = (s->flags & GS_MAG_LINEAR) != 0;
-    int minLin = (s->mmin >= 1);
+    extern volatile int ffxPauseSpriteDraw;
+    int pauseFilter = (ffxPauseSpriteDraw && gsScale > 1);
+    int magLin = ((s->flags & GS_MAG_LINEAR) != 0) || pauseFilter;
+    int minLin = (s->mmin >= 1) || pauseFilter;
     /* Only enable mipmaps + anisotropy on 3D full-texture draws (never on 2D GS_FIXED_UV fonts/UI
      * or partial REGION_CLAMP / REGION_REPEAT atlas sub-rects where derivatives cross sub-rect edges). */
     int fullU = (s->wms < 2) || (s->wms == 2 && s->minu == 0 && s->maxu + 1 >= (1u << s->tw));
@@ -2461,8 +2463,10 @@ static void hwDrawStaticMap(const GsState *s, u32 stateGen, const u32 *palette, 
         }
     }
 
-    int magLin = (s->flags & GS_MAG_LINEAR) != 0;
-    int minLin = (s->mmin >= 1);
+    extern volatile int ffxPauseSpriteDraw;
+    int pauseFilter = (ffxPauseSpriteDraw && gsScale > 1);
+    int magLin = ((s->flags & GS_MAG_LINEAR) != 0) || pauseFilter;
+    int minLin = (s->mmin >= 1) || pauseFilter;
     /* Only enable mipmaps + anisotropy on 3D full-texture draws (never on 2D GS_FIXED_UV fonts/UI
      * or partial REGION_CLAMP / REGION_REPEAT atlas sub-rects where derivatives cross sub-rect edges). */
     int fullU = (s->wms < 2) || (s->wms == 2 && s->minu == 0 && s->maxu + 1 >= (1u << s->tw));

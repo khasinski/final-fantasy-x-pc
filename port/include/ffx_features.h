@@ -80,6 +80,7 @@ extern volatile int ffxHudToastTicks;       /* remaining vsyncs to display ffxHu
 extern char ffxHudToastText[64];            /* temporary HUD status message (e.g. QUICKSAVED) */
 extern volatile int ffxFreeCamOn;           /* 1 while free-flight camera is active (F8 toggle) */
 extern volatile int ffxPerfmonOn;           /* 1 while live performance telemetry HUD is active (F4 toggle) */
+extern volatile int ffxPauseSpriteDraw;     /* 1 while TkMenuPause kicks the PAUSE sprite (0x1FD) */
 
 void ffxFeaturesSetBugfixes(int on);
 int ffxFeaturesParseEncounters(const char *text);

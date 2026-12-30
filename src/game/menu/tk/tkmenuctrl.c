@@ -1669,6 +1669,14 @@ void TkMenuPause(int showMessage)
             TkVU1SyncPath_thunk();
             ffxWidePart(FFX_WIDE_WINDOWS);
             TkMn2DrawInitPacket();
+#ifndef __mips__
+            {
+                extern volatile int ffxPauseSpriteDraw;
+                int pauseSprite = (gray == 0x40 && showMessage == 0);
+                if (pauseSprite) {
+                    ffxPauseSpriteDraw = 1;
+                }
+#endif
             if (gray == 0x40) {
                 if (showMessage != 0) {
                     u8 *msg = TOMenuGetSaveMes(0x2032);
@@ -1683,6 +1691,12 @@ void TkMenuPause(int showMessage)
                 }
             }
             TkMn2DrawKickSyncPacket();
+#ifndef __mips__
+                if (pauseSprite) {
+                    ffxPauseSpriteDraw = 0;
+                }
+            }
+#endif
             AtelExecVibrate(g_TkMenuFrameCount);
             if (g_TkMenuFrameCount & 1) {
                 TkSndUpdate();
