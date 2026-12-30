@@ -690,6 +690,7 @@ static void submitNode(YiRenderWork *s, YiPacketNode *node, DrawMap *map)
             map->tint[i] = (float)object->colorMul[i] * 0.0078125f;
         }
     }
+    map->guardBandReject = ((map->animation[0] & 0xFFFF) == 0) && ((node->flags & 0x100) != 0);
     drawMapMesh(node->packet, node->qwc * 16, map);
 }
 

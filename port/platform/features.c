@@ -19,6 +19,7 @@ unsigned int ffxCliFeatureMask;
 volatile int ffxCutsceneSkipActive;
 volatile int ffxInThunderPlains;
 volatile int ffxLightningTotal;
+volatile int ffxLightningStreak;
 volatile int ffxLightningBest;
 volatile int ffxHudToastTicks;
 char ffxHudToastText[64];
@@ -343,23 +344,74 @@ void ffxQuickLoadUpdate(void)
     showHudToast("QUICKLOADING...");
 }
 
-/* Thunder Plains outdoor lightning maps: 140 (South) and 162 (North).
- * ATEL save variables at eventVars.bytes[0x160..0x163] hold total and best consecutive dodges. */
-void ffxLightningUpdate(int mapId)
+/* Thunder Plains outdoor lightning events: 140 (South, map 300) and 162 (North, map 303).
+ * ATEL save variables at eventVars.bytes[0x210..0x215] (SaveData + 0x3FC..0x401) hold
+ * u16 total strikes (0x210), u16 total dodges (0x212), and u16 best consecutive dodges (0x214).
+ * Event 140/162 increments strikes at the start of the flash and increments dodges ~12 frames
+ * later if the player timed the button press; track a pending bolt so the streak is not reset
+ * before the dodge window closes. */
+void ffxLightningUpdate(int eventId)
 {
+    static int s_PrevStrikes = -1;
+    static int s_PrevDodges = -1;
+    static int s_PendingBolt = 0;
+    static int s_PendingTicks = 0;
     const SaveData *save;
-    int inPlains = (mapId == 140 || mapId == 162);
+    int inPlains = (eventId == 140 || eventId == 162);
+    int strikes, dodges, best;
 
     ffxInThunderPlains = inPlains;
-    if (!ffxFeatures.lightningHud || !inPlains) {
+    if (!inPlains) {
+        ffxLightningStreak = 0;
+        s_PrevStrikes = -1;
+        s_PrevDodges = -1;
+        s_PendingBolt = 0;
+        s_PendingTicks = 0;
+        return;
+    }
+    if (!ffxFeatures.lightningHud) {
         return;
     }
     save = TkGetSaveEventAddress();
     if (!save) {
         return;
     }
-    ffxLightningTotal = (int)(save->eventVars.bytes[0x160] | ((unsigned int)save->eventVars.bytes[0x161] << 8));
-    ffxLightningBest = (int)(save->eventVars.bytes[0x162] | ((unsigned int)save->eventVars.bytes[0x163] << 8));
+    strikes = (int)(save->eventVars.bytes[0x210] | ((unsigned int)save->eventVars.bytes[0x211] << 8));
+    dodges = (int)(save->eventVars.bytes[0x212] | ((unsigned int)save->eventVars.bytes[0x213] << 8));
+    best = (int)(save->eventVars.bytes[0x214] | ((unsigned int)save->eventVars.bytes[0x215] << 8));
+    if (s_PrevStrikes >= 0) {
+        int dStrikes = strikes - s_PrevStrikes;
+        int dDodges = dodges - s_PrevDodges;
+        if (dStrikes < 0 || dDodges < 0) {
+            ffxLightningStreak = 0;
+            s_PendingBolt = 0;
+            s_PendingTicks = 0;
+        } else {
+            if (dStrikes > 0) {
+                if (s_PendingBolt) {
+                    ffxLightningStreak = 0;
+                }
+                s_PendingBolt = 1;
+                s_PendingTicks = 0;
+            }
+            if (dDodges > 0) {
+                ffxLightningStreak += dDodges;
+                s_PendingBolt = 0;
+                s_PendingTicks = 0;
+            } else if (s_PendingBolt) {
+                s_PendingTicks++;
+                if (s_PendingTicks > 45) {
+                    ffxLightningStreak = 0;
+                    s_PendingBolt = 0;
+                    s_PendingTicks = 0;
+                }
+            }
+        }
+    }
+    s_PrevStrikes = strikes;
+    s_PrevDodges = dodges;
+    ffxLightningTotal = dodges;
+    ffxLightningBest = best;
 }
 
 int sa_decode(void *dst, u8 *p);

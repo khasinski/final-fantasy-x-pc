@@ -18,6 +18,7 @@
 #include "ffx/particle_prog_ext.h"
 #include "ffx/particle_tables.h"
 #include "ffx/particle_work_ext.h"
+#include "ffx/host_hooks.h"
 
 
 extern u8 g_PrcAssertFailedFmt[];
@@ -72,7 +73,7 @@ void ScreenProjection(Matrix4 *projection) {
     twiceDistance = 2.0f * distance;
     projection->m[3][3] = 0.0f;
     projection->m[2][3] = 1.0f;
-    projection->m[0][0] = (float) (twiceDistance / width);
+    projection->m[0][0] = (float) (twiceDistance / width) * ffxWide;
     projection->m[1][1] = (float) (twiceDistance / height);
     projection->m[2][2] = (float) ((farZ + nearZ) / depthRange);
     projection->m[3][2] = (float) ((farZ * -2.0f * nearZ) / depthRange);

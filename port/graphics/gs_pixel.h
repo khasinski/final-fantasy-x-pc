@@ -137,18 +137,7 @@ FN int gsWrap(int x, uint mode, int size, int low, int high, uint level)
     if (mode == 2u) {
         return gsClampInt(x, low >> level, high >> level);
     }
-    {
-        int m = low >> level, o = high >> level;
-        if (((m + 1) & m) != 0) {
-            int span = m + 1;
-            int r = x - (x / span) * span;
-            if (r < 0) {
-                r += span;
-            }
-            return r + o;
-        }
-        return (x & m) | o;
-    }
+    return (x & (low >> level)) | (high >> level);
 }
 
 FN uint gsTexel(int u, int v, uint level)

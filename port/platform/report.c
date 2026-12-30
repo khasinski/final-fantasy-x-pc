@@ -148,7 +148,7 @@ void ffxWatchGame(void)
     ffxAutosaveUpdate(save->location.eventId, save->location.map, battle == 1, movie != 0, menu != 0);
     ffxQuickSaveUpdate(save->location.eventId, save->location.map, battle == 1, movie != 0, menu != 0);
     ffxSaveSphereUpdate(save->location.eventId, save->location.map, battle == 1, movie != 0, menu != 0);
-    ffxLightningUpdate(save->location.map);
+    ffxLightningUpdate(save->location.eventId);
     for (i = 0; i < MESSAGE_WINDOWS; i++) {
         const MessageWindowSet *w = g_TOMessageWindows[i];
 #ifdef FFX_MSG_LEGACY

@@ -399,7 +399,16 @@ static void buildState(void)
                     (c->tex1 & 1 ? GS_LCM : 0) | (c->tex1 >> 5 & 1 ? GS_MAG_LINEAR : 0);
         s->tbp0 = t & 0x3FFF;
         s->tbw0 = t >> 14 & 63;
-        psm = s->tpsm = t >> 20 & 63;
+        if (s->tbw0 == 0) {
+            s->tbw0 = 1;
+        }
+        psm = t >> 20 & 63;
+        if (psm == 8) {
+            psm = PSMCT32;
+        } else if (psm == 9) {
+            psm = PSMCT24;
+        }
+        s->tpsm = psm;
         s->tw = t >> 26 & 15;
         s->th = t >> 30 & 15;
         s->tw = s->tw > 10 ? 10 : s->tw;

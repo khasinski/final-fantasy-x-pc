@@ -297,13 +297,13 @@ u16 *opu_ffxlight(ScriptThread *th, u16 *instruction)
                     op_light_from_slot(dst, sub, src);
                 } else {
                     /* Original zero operand path copies to the operand stream.
-                     * It does not update src for the blend below. */
-                    SavedLight *dst_light = (SavedLight *)operand;
-                    u_long128 qv;
-                    qv = saved->direction.q;
-                    dst_light->direction.q = qv;
-                    qv = saved->color.q;
-                    dst_light->color.q = qv;
+                     * Cast to u8* so Clang does not assume 16-byte alignment on s16* operand. */
+                    u8 *dst_bytes = (u8 *)operand;
+                    const u8 *src_bytes = (const u8 *)saved;
+                    __builtin_memcpy(dst_bytes + offsetof(SavedLight, direction),
+                                     src_bytes + offsetof(SavedLight, direction), sizeof(saved->direction));
+                    __builtin_memcpy(dst_bytes + offsetof(SavedLight, color),
+                                     src_bytes + offsetof(SavedLight, color), sizeof(saved->color));
                 }
                 sceVu0Normalize(dst->direction.f, dst->direction.f);
                 {
