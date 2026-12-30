@@ -55,8 +55,9 @@ typedef struct HwDrawCall {
 
 typedef struct HwUniform3d {
     float mvp[16];
+    float envMat[16];
     float ofxPx, ofyPx, invZMax, fog0;
-    float fog1, pad0, pad1, pad2;
+    float fog1, envEnabled, colorAnimWeight, pad2;
     float tint[4];
     float bias[4];
 } HwUniform3d;
@@ -791,10 +792,11 @@ static SDL_GPUGraphicsPipeline *getPipeline(u32 key)
         { .location = 1, .buffer_slot = 0, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, .offset = 16 },
         { .location = 2, .buffer_slot = 0, .format = SDL_GPU_VERTEXELEMENTFORMAT_UBYTE4_NORM, .offset = 32 },
     };
-    SDL_GPUVertexAttribute attrs3d[3] = {
+    SDL_GPUVertexAttribute attrs3d[4] = {
         { .location = 0, .buffer_slot = 0, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, .offset = 0 },
-        { .location = 1, .buffer_slot = 0, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, .offset = 12 },
-        { .location = 2, .buffer_slot = 0, .format = SDL_GPU_VERTEXELEMENTFORMAT_UBYTE4_NORM, .offset = 20 },
+        { .location = 1, .buffer_slot = 0, .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, .offset = 12 },
+        { .location = 2, .buffer_slot = 0, .format = SDL_GPU_VERTEXELEMENTFORMAT_UBYTE4_NORM, .offset = 24 },
+        { .location = 3, .buffer_slot = 0, .format = SDL_GPU_VERTEXELEMENTFORMAT_UBYTE4_NORM, .offset = 28 },
     };
     SDL_GPUColorTargetDescription colorDesc = {
         .format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
@@ -816,7 +818,7 @@ static SDL_GPUGraphicsPipeline *getPipeline(u32 key)
             .vertex_buffer_descriptions = &vbDesc,
             .num_vertex_buffers = 1,
             .vertex_attributes = is3d ? attrs3d : attrs2d,
-            .num_vertex_attributes = 3,
+            .num_vertex_attributes = is3d ? 4 : 3,
         },
         .primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
         .rasterizer_state = {
@@ -1445,6 +1447,7 @@ static void hwRecord(SDL_GPUCommandBuffer *commands)
                 float texSize[4];
                 float tint[4];
                 float bias[4];
+                float envMat[16];
             } vu;
             memcpy(vu.mvp, u->mvp, sizeof(vu.mvp));
             vu.vp[0] = invW;
@@ -1455,13 +1458,14 @@ static void hwRecord(SDL_GPUCommandBuffer *commands)
             vu.fogTex[0] = u->fog0 * (1.0f / 255.0f);
             vu.fogTex[1] = u->fog1 * (1.0f / 255.0f);
             vu.fogTex[2] = u->invZMax;
-            vu.fogTex[3] = 0.0f;
+            vu.fogTex[3] = u->envEnabled;
             vu.texSize[0] = texW;
             vu.texSize[1] = texH;
-            vu.texSize[2] = 0.0f;
+            vu.texSize[2] = u->colorAnimWeight;
             vu.texSize[3] = 0.0f;
             memcpy(vu.tint, u->tint, sizeof(vu.tint));
             memcpy(vu.bias, u->bias, sizeof(vu.bias));
+            memcpy(vu.envMat, u->envMat, sizeof(vu.envMat));
             SDL_PushGPUVertexUniformData(commands, 0, &vu, sizeof(vu));
         }
 
@@ -2008,7 +2012,8 @@ static void hwDrawVertices(const GsState *s, u32 stateGen, const u32 *palette, u
 
 static void hwDrawStaticMap(const GsState *s, u32 stateGen, const u32 *palette, u32 paletteKey, const void *windowPtr,
                             u64 meshKey, const void *verts3dPtr, u32 vertCount,
-                            const float mvp[16], const float fog[2], const float tint[4], const float bias[4], int cull)
+                            const float mvp[16], const float envMat[16], const float fog[2], const float tint[4], const float bias[4],
+                            float colorAnimWeight, int cull)
 {
     const GsWindow *win = (const GsWindow *)windowPtr;
     const HwMapVertex *verts3d = (const HwMapVertex *)verts3dPtr;
@@ -2158,12 +2163,20 @@ static void hwDrawStaticMap(const GsState *s, u32 stateGen, const u32 *palette, 
     u32 uIdx = s_Uniform3dCount++;
     HwUniform3d *u = &s_Uniforms3d[uIdx];
     memcpy(u->mvp, mvp, sizeof(u->mvp));
+    if (envMat) {
+        memcpy(u->envMat, envMat, sizeof(u->envMat));
+        u->envEnabled = 1.0f;
+    } else {
+        memset(u->envMat, 0, sizeof(u->envMat));
+        u->envEnabled = 0.0f;
+    }
     u->ofxPx = (float)win->ofx * (1.0f / 16.0f);
     u->ofyPx = (float)win->ofy * (1.0f / 16.0f);
     u->invZMax = invZMaxF;
     u->fog0 = fog[0];
     u->fog1 = fog[1];
-    u->pad0 = u->pad1 = u->pad2 = 0.0f;
+    u->colorAnimWeight = colorAnimWeight;
+    u->pad2 = 0.0f;
     memcpy(u->tint, tint, sizeof(u->tint));
     memcpy(u->bias, bias, sizeof(u->bias));
 

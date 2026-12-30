@@ -34,13 +34,15 @@ void gifWrite(int path, const void *data, u32 quadwords);
 void frontMarkSolid(void);
 typedef struct HwMapVertex {
     float x, y, z;
-    float u, v;
+    float u, v, w;
     u32 rgba;
+    u32 rgba2;
 } HwMapVertex;
 
 void gsDrawSurface(u32 primitive, const void *vertices, u32 count, int perspective);
 int gsDrawStaticMap(u32 primitive, u64 meshKey, const HwMapVertex *verts3d, u32 vertCount,
-                    const float mvp[16], const float fog[2], const float tint[4], const float bias[4], int cull);
+                    const float mvp[16], const float envMat[16], const float fog[2], const float tint[4], const float bias[4],
+                    float colorAnimWeight, int cull);
 void gsDrawShadow(u32 primitive, const void *vertices, u32 count, const u32 *colour, int semi);
 void gsWriteRegister(u32 reg, u64 value);
 void gsStoreImage(u64 bitbltbuf, u64 trxpos, u64 trxreg, void *out, u32 size);

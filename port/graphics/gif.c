@@ -1227,7 +1227,8 @@ void gsDrawSurface(u32 primitive, const void *vertices, u32 count, int perspecti
 }
 
 int gsDrawStaticMap(u32 primitive, u64 meshKey, const HwMapVertex *verts3d, u32 vertCount,
-                    const float mvp[16], const float fog[2], const float tint[4], const float bias[4], int cull)
+                    const float mvp[16], const float envMat[16], const float fog[2], const float tint[4], const float bias[4],
+                    float colorAnimWeight, int cull)
 {
     if (!frontModule() || !frontModule()->drawStaticMap || s_Squeeze != 1.0f || !vertCount) {
         return 0;
@@ -1244,7 +1245,7 @@ int gsDrawStaticMap(u32 primitive, u64 meshKey, const HwMapVertex *verts3d, u32 
     frontModule()->drawStaticMap(&s_States[s_StateCount - 1], s_StateGen,
                                  s_Indexed ? s_Palettes[s_PaletteIndex] : NULL,
                                  s_Indexed ? s_PaletteGen : 0,
-                                 &s_Window, meshKey, verts3d, vertCount, mvp, fog, tint, bias, cull);
+                                 &s_Window, meshKey, verts3d, vertCount, mvp, envMat, fog, tint, bias, colorAnimWeight, cull);
     frontCount(vertCount / 3);
     return 1;
 }

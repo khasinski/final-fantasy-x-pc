@@ -58,7 +58,8 @@ typedef struct FfxRenderer {
     /* Optional native 3D static map batching path: transforms cached local-space triangles on GPU. */
     void (*drawStaticMap)(const GsState *state, u32 stateGen, const u32 *palette, u32 paletteKey, const void *window,
                           u64 meshKey, const void *verts3d, u32 vertCount,
-                          const float mvp[16], const float fog[2], const float tint[4], const float bias[4], int cull);
+                          const float mvp[16], const float envMat[16], const float fog[2], const float tint[4], const float bias[4],
+                          float colorAnimWeight, int cull);
 } FfxRenderer;
 
 extern const FfxRenderer ffxRendererSoft;
