@@ -4,7 +4,9 @@
  * DMA and ADPCM reads touch a whole transfer or block at once. Interrupts are delivered on the next IOP step. */
 #include "iop.h"
 #include "checksum.h"
+#include <stdio.h>
 #include <string.h>
+extern char *getenv(const char *);
 
 enum { WORDS = 0x100000, VOICES = 24 };
 enum { ATTACK, DECAY, SUSTAIN, RELEASE, OFF };
@@ -299,6 +301,20 @@ static void start(int core, int i)
     memset(v->last, 0, sizeof(v->last));
     decodeBlock(v);
     CORE(core, R_ENDX + (i >> 4) * 2) &= (u16)~(1 << (i & 15));
+    {
+        static int traceSpu = -1;
+        if (traceSpu < 0) {
+            traceSpu = getenv("FFX_TRACE_SPU") != NULL;
+        }
+        if (traceSpu && core == 1) {
+            const u16 *r = &CORE(core, i * 16);
+            u32 lsa = pair(core, R_ADDRESSES + (u32)i * 12 + 4);
+            u32 vmixel = mask(core, R_VMIXEL);
+            fprintf(stderr, "[SPU KON] c=%d v=%2d ssa=%05X lsa=%05X pitch=%04X vol=%04X/%04X adsr=%04X:%04X rvon=%d evol=%04X/%04X\n",
+                    core, i, v->next, lsa, r[PITCH], r[VOLL], r[VOLR], r[ADSR1], r[ADSR2],
+                    (int)((vmixel >> i) & 1), VOLUME(core, EVOLL), VOLUME(core, EVOLR));
+        }
+    }
 }
 
 static void advance(int core, int i)       /* by one sample of the voice */

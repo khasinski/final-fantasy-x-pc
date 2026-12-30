@@ -228,6 +228,8 @@ if(Python3_FOUND)
   set_tests_properties(atel_debugger PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
   add_test(NAME features_runtime COMMAND Python3::Interpreter ${CMAKE_SOURCE_DIR}/tests/test_features_runtime.py $<TARGET_FILE:ffx>)
   set_tests_properties(features_runtime PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+  add_test(NAME native_sound_kon COMMAND Python3::Interpreter ${CMAKE_SOURCE_DIR}/tests/test_native_sound_kon.py $<TARGET_FILE:ffx>)
+  set_tests_properties(native_sound_kon PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
   # Needs the user's disc image in the environment variable FFX_DISC; skipped without it
   add_test(NAME smoke COMMAND Python3::Interpreter ${CMAKE_SOURCE_DIR}/tests/smoke.py $<TARGET_FILE:ffx>)
   add_test(NAME smoke_sound COMMAND Python3::Interpreter ${CMAKE_SOURCE_DIR}/tests/smoke.py $<TARGET_FILE:ffx>)
