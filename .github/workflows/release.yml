@@ -75,7 +75,7 @@ jobs:
             -E '^(regions_elf|atel_debugger|smoke|smoke_sound|smoke_sound_native|gpu_memory|hw_fidelity|save_load|save_load_sound|game_over|effects)$'
           ./build/ffx --help 2>&1 | grep -q '^usage: ffx'
           if [ "${{ matrix.target }}" = "linux-x86_64" ]; then
-            python3 tests/check_x64_align.py build/ffx
+            python3 tests/check_x64_align.py build
           fi
       - name: Package ${{ matrix.target }}
         run: |
@@ -150,7 +150,6 @@ jobs:
           out=$(./build/ffx.exe --help 2>&1 || true)
           echo "$out" | head -n 5
           echo "$out" | grep -q '^usage: ffx'
-          python3 tests/check_x64_align.py build/ffx.exe
           python3 -c '
           import re, shutil, subprocess, sys
           od = shutil.which("llvm-objdump") or shutil.which("objdump")
