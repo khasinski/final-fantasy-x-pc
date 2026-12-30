@@ -4,6 +4,7 @@
  * call draws the picture of a movie decoded in memory. The numbered native functions are the movie commands of the
  * event scripts: start, wait, frame number, close and sound mode. */
 #include "common.h"
+#include "ffx_features.h"
 #include "ffx/host_hooks.h"
 #include "ffx/gs_regs.h"
 #include "ffx/dma_channel.h"
@@ -1349,6 +1350,11 @@ int Native_b001_MovieWait_Poll(int unused, int *finished)
             return ATEL_POLL_DONE | ATEL_POLL_CONTINUE;
         }
         if (*finished == 0) {
+            if (ffxCutsceneSkipActive && g_MovieReady != 0) {
+                g_MovieFrameNo = g_MovieWork->totalFrames + 1;
+                MovieStopAndRelease();
+                return ATEL_POLL_DONE | ATEL_POLL_CONTINUE;
+            }
             if (g_MovieWork->flags & MOVIE_FLAG_FINISHED) {
                 *finished = 1;
                 if (g_MovieDispMode != 0) {
@@ -1372,7 +1378,7 @@ int Native_b001_MovieWait_Poll(int unused, int *finished)
         if (flags & MOVIE_MEM_KEEP) {
             return 0;
         }
-        if (flags & MOVIE_MEM_PLAYED) {
+        if (ffxCutsceneSkipActive || (flags & MOVIE_MEM_PLAYED)) {
             MovieStopMemMovie();
             return ATEL_POLL_DONE | ATEL_POLL_CONTINUE;
         }

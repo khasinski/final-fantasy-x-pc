@@ -17,6 +17,7 @@
 enum { MESSAGE_WINDOWS = 8, TEXT_BYTES = 160 };
 
 s8 MsBattleGetStatus(void);
+int Atel_CtrlRunning(int strict);
 extern int g_MovieMode, g_TkMenuMainMode;
 
 /* The game's text code: letters, digits and punctuation only; everything else is a dot */
@@ -144,7 +145,8 @@ void ffxWatchGame(void)
     ffxCrashBattleStatus = battle;
     ffxCrashMovieMode = movie;
     ffxCrashMenuMode = menu;
-    ffxCutsceneSkipUpdate(battle == 1, menu != 0, Sg_GetPlayer() != 0);
+    ffxCutsceneSkipUpdate(battle == 1, menu != 0,
+                          movie == 0 && battle != 1 && menu == 0 && AtelGetCurCtrlWork() != 0 && Atel_CtrlRunning(1));
     ffxAutosaveUpdate(save->location.eventId, save->location.map, battle == 1, movie != 0, menu != 0);
     ffxQuickSaveUpdate(save->location.eventId, save->location.map, battle == 1, movie != 0, menu != 0);
     ffxSaveSphereUpdate(save->location.eventId, save->location.map, battle == 1, movie != 0, menu != 0);

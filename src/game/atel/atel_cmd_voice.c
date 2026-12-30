@@ -181,6 +181,11 @@ int Native_00d6_VoiceStart_Poll(Actor *a, AtelOpState *op)
 
     switch (op->args.v1) {
     case 0:
+        if (ffxCutsceneSkipActive && cd->sync(1) == 0) {
+            op->args.v0 = 0;
+            r = ATEL_POLL_DONE | ATEL_POLL_CONTINUE;
+            break;
+        }
         if (!(v & 0x10000) && cd->sync(1) == 0 && TkSndReportStatus() == 0 && MovieIsActive() == 0) {
             op->args.v1 = 1;
         case 1:

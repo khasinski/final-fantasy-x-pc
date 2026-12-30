@@ -768,12 +768,14 @@ static void padOnMain(void *arg)
         }
     }
     if (ffxFeatures.cutsceneSkip) {
-        /* Hold Start (bit 11) + Select (bit 8) for ~0.5s to toggle cutscene skip */
+        /* Hold Start (bit 11) + Select (bit 8) for ~0.5s to toggle cutscene skip.
+         * Swallow both buttons while held together so Start does not pause the game. */
         static int comboHeld, comboFired;
         int both = ((buttons & ((1 << 8) | (1 << 11))) == ((1 << 8) | (1 << 11)));
 
         if (both) {
-            if (!comboFired && ++comboHeld >= 25) {
+            buttons &= (u16)~((1 << 8) | (1 << 11));
+            if (!comboFired && ++comboHeld >= 15) {
                 comboFired = 1;
                 ffxCutsceneSkipToggle();
             }
