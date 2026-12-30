@@ -311,11 +311,27 @@ impl FfxSaveEditorApp {
         };
 
         egui::Grid::new("overview_grid").num_columns(2).striped(true).show(ui, |ui| {
+            ui.label("Save Language:");
+            let mut is_en = save.is_english_encoding();
+            ui.horizontal(|ui| {
+                if ui.selectable_value(&mut is_en, true, "English / Western").changed()
+                    || ui.selectable_value(&mut is_en, false, "Japanese (JP)").changed()
+                {
+                    save.set_english_encoding(is_en);
+                    changed = true;
+                }
+            });
+            ui.end_row();
+
             ui.label("Tidus Name:");
-            let mut name = save.tidus_name();
-            if ui.text_edit_singleline(&mut name).changed() {
-                save.set_tidus_name(&name);
-                changed = true;
+            if save.is_english_encoding() {
+                let mut name = save.tidus_name();
+                if ui.text_edit_singleline(&mut name).changed() {
+                    save.set_tidus_name(&name);
+                    changed = true;
+                }
+            } else {
+                ui.label("(JP-encoded raw bytes preserved verbatim)");
             }
             ui.end_row();
 

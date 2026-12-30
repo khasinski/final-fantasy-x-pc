@@ -81,18 +81,37 @@ pub fn write_card_dir_save(
     Ok(save_path)
 }
 
-/// Builds a valid 964-byte PS2 `icon.sys` header matching `MenuSave_BuildIconSys` in `tk_save.c`.
+/// Converts ASCII text to full-width Shift-JIS bytes matching PS2 `icon.sys` spec.
+fn ascii_to_fullwidth_sjis(s: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    for ch in s.chars() {
+        match ch {
+            ' ' => out.extend_from_slice(&[0x81, 0x40]),
+            '(' => out.extend_from_slice(&[0x81, 0x69]),
+            ')' => out.extend_from_slice(&[0x81, 0x6A]),
+            ':' => out.extend_from_slice(&[0x81, 0x46]),
+            '0'..='9' => out.extend_from_slice(&[0x82, 0x4F + (ch as u8 - b'0')]),
+            'A'..='Z' => out.extend_from_slice(&[0x82, 0x60 + (ch as u8 - b'A')]),
+            'a'..='z' => out.extend_from_slice(&[0x82, 0x81 + (ch as u8 - b'a')]),
+            _ => out.extend_from_slice(&[0x81, 0x40]),
+        }
+    }
+    out
+}
+
+/// Builds a valid 964-byte PS2 `icon.sys` header matching `MenuSave_BuildIconSys` in `tk_save.c`
+/// with proper full-width Shift-JIS title encoding.
 pub fn build_default_icon_sys(slot: u8, secs: i32, region: &SaveRegion) -> Vec<u8> {
     let mut buf = vec![0u8; 964];
     buf[0..4].copy_from_slice(b"PS2D");
-    buf[6..8].copy_from_slice(&0x0020u16.to_le_bytes()); // newline offset
+    buf[6..8].copy_from_slice(&0x0020u16.to_le_bytes()); // newline offset (16 full-width chars)
     buf[12..16].copy_from_slice(&0x0000_0060u32.to_le_bytes()); // transparency
 
     let hours = (secs.max(0) / 3600).min(999);
     let mins = (secs.max(0) / 60) % 60;
-    let title = format!("FINAL FANTASY X ({:02}) {:02}:{:02}", slot + 1, hours, mins);
-    let tb = title.as_bytes();
-    let n = tb.len().min(63);
+    let title = format!("FINAL FANTASY X ({:02}) {:3}:{:02}", slot + 1, hours, mins);
+    let tb = ascii_to_fullwidth_sjis(&title);
+    let n = tb.len().min(66);
     buf[0xC0..0xC0 + n].copy_from_slice(&tb[..n]);
 
     let icon_name = region.icon_file_name(slot);
