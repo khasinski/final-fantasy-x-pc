@@ -9,3 +9,4 @@ __pycache__/
 *.bin
 SLES_*
 SCES_*
+/save-editor/target/
