@@ -649,11 +649,11 @@ void AbmapPulseCursor(void)
 
 void AbmapResetCursorCamera(void)
 {
-    u_long128 *src;
+    u8 *src;
 
     lpamng->lightRadius = 256.0f;
-    src = (u_long128 *)&lpamng->points[lpamng->currentPlayer];
-    ABM_QUAD(lpamng->lightPositions) = *src;
+    src = (u8 *)&lpamng->points[lpamng->currentPlayer];
+    ABM_QUAD(lpamng->lightPositions) = ABM_QUAD(src);
     lpamng->lightPositions[0].z = ((float *)src)[2] - 32.0f;
 #ifdef FFX_PARTIAL_EE
     ABM_QUAD(lpamng->lightColors) = g_AbmapPlayerLightColors[lpamng->currentPlayer];

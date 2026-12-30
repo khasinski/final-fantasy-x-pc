@@ -299,11 +299,8 @@ u16 *opu_ffxlight(ScriptThread *th, u16 *instruction)
                     /* Original zero operand path copies to the operand stream.
                      * It does not update src for the blend below. */
                     SavedLight *dst_light = (SavedLight *)operand;
-                    u_long128 qv;
-                    qv = saved->direction.q;
-                    dst_light->direction.q = qv;
-                    qv = saved->color.q;
-                    dst_light->color.q = qv;
+                    __builtin_memcpy(&dst_light->direction.q, &saved->direction.q, sizeof(u_long128));
+                    __builtin_memcpy(&dst_light->color.q, &saved->color.q, sizeof(u_long128));
                 }
                 sceVu0Normalize(dst->direction.f, dst->direction.f);
                 {
