@@ -26,7 +26,7 @@ enum {
     MAX_BGM_SLOTS      = 2,
     MAX_BGM_TRACKS     = 32,
     MAX_SE_TRACKS      = 24,
-    MAX_SEP_SLOTS      = 64,
+    MAX_SEP_SLOTS      = 512,
     MAX_HW_VOICES      = 48,
     SEQ_TICK_SAMPLES   = SPU_RATE / 240 /* 200 samples per 240 Hz sequencer tick */
 };
@@ -1196,13 +1196,24 @@ static void startSeTracks(const u8 *entry, u32 entryMax, int seType, int handle,
     if (pos > entryMax) {
         return;
     }
-    bank = findBankBySlot(0);
-    if (!bank) {
-        loadWaveFromDisc(0, 0);
-        bank = findBankBySlot(0);
+    {
+        u16 waveId = rd16(entry + 1);
+        if (waveId != 0) {
+            bank = findBankById((int)waveId);
+            if (!bank) {
+                loadWaveFromDisc(-1, (int)waveId);
+                bank = findBankById((int)waveId);
+            }
+        } else {
+            bank = findBankBySlot(0);
+            if (!bank) {
+                loadWaveFromDisc(0, 0);
+                bank = findBankBySlot(0);
+            }
+        }
     }
     for (int i = 0; i < (int)numTracks; i++) {
-        u16 tlen = rd16(entry + 5 + i * 2);
+        u16 tlen = rd16(entry + 5 + i * 2) & 0x7FFFu;
         SeqTrack *t;
 
         if (pos + tlen > entryMax) {
@@ -1253,11 +1264,11 @@ static void startSe(int type, int handle, int seId, int pan, int vol)
         }
         startSeTracks(s_SebData + dataBase + off, s_SebSize - (dataBase + off), type, handle, seId, pan, vol);
     } else if (type == 1) {
-        /* Separate SE */
+        /* Separate SE ("SeSep   ", u32 id, u32 size, track block at +16) */
         for (int i = 0; i < MAX_SEP_SLOTS; i++) {
             if (s_Seps[i].used && s_Seps[i].id == seId && s_Seps[i].data && s_Seps[i].size >= 24) {
-                /* SEP files begin with a 16-byte header ("SEP " or similar) before the SE track block */
-                if (memcmp(s_Seps[i].data, "SEP ", 4) == 0 && s_Seps[i].size > 32) {
+                if ((memcmp(s_Seps[i].data, "SeSep   ", 8) == 0 || memcmp(s_Seps[i].data, "SEP ", 4) == 0) &&
+                    s_Seps[i].size > 23) {
                     startSeTracks(s_Seps[i].data + 16, s_Seps[i].size - 16, type, handle, seId, pan, vol);
                 } else {
                     startSeTracks(s_Seps[i].data, s_Seps[i].size, type, handle, seId, pan, vol);
@@ -1574,7 +1585,11 @@ static void execPacketCommand(const u32 *w)
         loadWaveFromDisc((int)w[1], (int)w[2]);
         break;
     case 0x11: /* SqsBattleWaveDataSend */
-        loadWaveFromMemory(-1, -2, iopRam + BUF_WAVE_ADDR, 0x31000);
+        {
+            const u8 *p = iopRam + BUF_WAVE_ADDR;
+            int waveId = (rd16(p) == 0x4457) ? (int)rd16(p + 2) : -2;
+            loadWaveFromMemory(-1, waveId, p, 0x31000);
+        }
         break;
     case 0x12: /* iMusicStop */
         stopBgmSlot(0);
@@ -1661,25 +1676,51 @@ static void execPacketCommand(const u32 *w)
             }
         }
         break;
-    case 0x27: /* SqsSeSeparateDataSend(size, id) */
+    case 0x27: /* SqsSeSeparateDataSend(size, loadWaves) */
         if (w[1] > 0 && w[1] <= 0x10000) {
-            SepEntry *slot = NULL;
-            for (int i = 0; i < MAX_SEP_SLOTS; i++) {
-                if (s_Seps[i].used && s_Seps[i].id == (int)w[2]) { slot = &s_Seps[i]; break; }
-            }
-            if (!slot) {
-                for (int i = 0; i < MAX_SEP_SLOTS; i++) {
-                    if (!s_Seps[i].used) { slot = &s_Seps[i]; break; }
+            const u8 *buf = iopRam + BUF_MUSIC_ADDR;
+            u32 total = w[1];
+            int loadWaves = (int)w[2];
+            u32 off = 0;
+
+            while (off + 24 <= total) {
+                if (memcmp(buf + off, "SeSep   ", 8) != 0) {
+                    off += 4;
+                    continue;
                 }
-            }
-            if (slot) {
-                free(slot->data);
-                slot->data = malloc(w[1]);
-                if (slot->data) {
-                    memcpy(slot->data, iopRam + BUF_MUSIC_ADDR, w[1]);
-                    slot->size = w[1];
-                    slot->id = (int)w[2];
-                    slot->used = 1;
+                {
+                    int sepId = (int)rd32(buf + off + 8);
+                    u32 sepSize = rd32(buf + off + 12);
+                    SepEntry *slot = NULL;
+
+                    if (sepSize < 24 || off + sepSize > total) {
+                        sepSize = total - off;
+                    }
+                    for (int i = 0; i < MAX_SEP_SLOTS; i++) {
+                        if (s_Seps[i].used && s_Seps[i].id == sepId) { slot = &s_Seps[i]; break; }
+                    }
+                    if (!slot) {
+                        for (int i = 0; i < MAX_SEP_SLOTS; i++) {
+                            if (!s_Seps[i].used) { slot = &s_Seps[i]; break; }
+                        }
+                    }
+                    if (slot) {
+                        free(slot->data);
+                        slot->data = malloc(sepSize);
+                        if (slot->data) {
+                            memcpy(slot->data, buf + off, sepSize);
+                            slot->size = sepSize;
+                            slot->id = sepId;
+                            slot->used = 1;
+                        }
+                    }
+                    if (loadWaves && sepSize >= 21) {
+                        u16 waveId = rd16(buf + off + 17);
+                        if (waveId != 0 && !findBankById((int)waveId)) {
+                            loadWaveFromDisc(-1, (int)waveId);
+                        }
+                    }
+                    off += (sepSize + 3u) & ~3u;
                 }
             }
         }
