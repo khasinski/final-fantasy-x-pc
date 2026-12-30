@@ -157,6 +157,14 @@ target_include_directories(test_region_layouts PRIVATE port/include include)
 target_compile_definitions(test_region_layouts PRIVATE ${FFX_TARGET_DEFS})
 add_test(NAME region_layouts COMMAND test_region_layouts)
 
+add_executable(test_map_collision tests/map_collision.c)
+target_include_directories(test_map_collision PRIVATE port/include include)
+target_compile_definitions(test_map_collision PRIVATE ${FFX_TARGET_DEFS})
+if(NOT WIN32)
+  target_link_libraries(test_map_collision PRIVATE m)
+endif()
+add_test(NAME map_collision COMMAND test_map_collision)
+
 add_executable(test_texture tests/texture.c port/graphics/texture.c port/graphics/gs_memory.c port/graphics/png.c
                port/platform/file_source.c port/platform/mods.c)
 target_include_directories(test_texture PRIVATE port/include include port/platform port/graphics)

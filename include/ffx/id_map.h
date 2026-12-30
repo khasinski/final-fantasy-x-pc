@@ -33,4 +33,37 @@ typedef struct GuideSrc {
     u32 grp; /* GuideGrp[ngrp] */
 } GuideSrc;
 
+static inline int Sg_IdCanLand(s32 y, float positionY, GuideVtx *const vertices[3])
+{
+    /* Y increases downwards. Scaling a scripted landing back into collision
+     * space can put it one float below a flat floor (Omega Ruins lift).
+     * Keep the original integer cutoff for interpolated heights on slopes. */
+    if (positionY <= (float)y) {
+        return 1;
+    }
+    return vertices[0]->y == y && vertices[1]->y == y && vertices[2]->y == y &&
+           positionY == __builtin_nextafterf((float)y, positionY);
+}
+
+/* Model a map-to-world division rounded toward zero locally. The product
+ * of two binary32 values is exact in binary64, so we can detect a quotient
+ * rounded away from zero without changing the host rounding mode. */
+static inline float Sg_IdTruncatedPosition(float position, float scale)
+{
+    float map = position * scale;
+    float world = map / scale;
+    if (__builtin_fabs((double)world * scale) > __builtin_fabsf(map)) {
+        return __builtin_nextafterf(world, 0.0f);
+    }
+    return world;
+}
+
+/* A newly placed actor has gone through one map conversion. Compare with
+ * one extra conversion of the stationary actor to recover a direction only. */
+static inline float Sg_IdOverlapDelta(float position, float scale)
+{
+    float first = Sg_IdTruncatedPosition(position, scale);
+    return first - Sg_IdTruncatedPosition(first, scale);
+}
+
 #endif

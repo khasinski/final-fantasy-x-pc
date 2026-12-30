@@ -142,7 +142,7 @@ s32 Sg_IdFindTriangle(float *pos)
         last = i;
         {
             s32 y = (s32)Sg_IdGetHeight(pos, last);
-            if ((float)y < pos[1]) {
+            if (!Sg_IdCanLand(y, pos[1], v)) {
                 continue;
             }
             if (best == -1 || y < best_y) {
@@ -602,6 +602,12 @@ float Sg_VectorGetLengthXZ(float *a, float *b)
     return sqrtf(d[0] * d[0] + d[2] * d[2]);
 }
 
+static int Sg_IdStationaryOnMap(const Chr *chr)
+{
+    return !chr->flags.collision.noMapId && chr->clothState.s.triangleIndex >= 0 &&
+           chr->position.x == chr->previousPosition.x && chr->position.z == chr->previousPosition.z;
+}
+
 s32 Sg_ChrPushApart(Chr *a, Chr *b, float radiusSum, float d)
 {
     float pad00[4]; /* DEBT(PADDING): unused 16-byte frame slot in the original */
@@ -638,6 +644,14 @@ s32 Sg_ChrPushApart(Chr *a, Chr *b, float radiusSum, float d)
     dir[0] = a->position.x - b->position.x;
     dir[1] = 0.0f;
     dir[2] = a->position.z - b->position.z;
+    /* During the airship hymn the replacement model spawns exactly on
+     * the fixed actor. A zero normal would leave them superimposed. */
+    if (dir[0] == 0.0f && dir[2] == 0.0f && (a->weight < 0.0f) != (b->weight < 0.0f) &&
+        g_SgIdTriangles && g_SgIdScale > 0.0f && Sg_IdStationaryOnMap(a) && Sg_IdStationaryOnMap(b)) {
+        float sign = a->weight < 0.0f ? -1.0f : 1.0f;
+        dir[0] = sign * Sg_IdOverlapDelta(a->position.x, g_SgIdScale);
+        dir[2] = sign * Sg_IdOverlapDelta(a->position.z, g_SgIdScale);
+    }
     sceVu0Normalize(dir, dir);
     d = wa * depth / (wa + wb); /* the distance is not needed any more: now the share of the first character */
     if (d < 0.0f) {
