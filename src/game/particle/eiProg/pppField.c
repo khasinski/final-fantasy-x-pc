@@ -4,6 +4,9 @@
  * rest is the interface by effect id or group for the field scripts: start, stop, hide, attach to a character bone or
  * map object, and save and restore the state around a battle. It also manages their point lights. */
 #include "common.h"
+#ifndef __mips__
+#include "ffx_features.h"
+#endif
 #include "ffx/particle_step.h"
 #include "ffx/oef2_range.h"
 #include "vu0.h"
@@ -145,6 +148,14 @@ void pppSetFpPdt(FpPdtTbl *pdt)
         dst->bounds[1] = src->bounds[1];
         *(u_long128 *)&dst->pose.scale = *(u_long128 *)&src->pose.scale;
         dst->status = src->initialStatus;
+#ifndef __mips__
+        /* Original PS2 map 176 (Luca Sphere Theater lobby) places a stray wide additive
+         * ceiling overlay at slot 0 (part 0) that the HD Remaster removed. Skip it only
+         * when original bugfixes (Misc) are enabled; default hw/gs/soft stay untouched. */
+        if (ffxFeatures.fixMiscBugs && i == 0 && src->partIndex == 0 && TkGetNowEventJumpMapNo() == 176) {
+            dst->status = PPP_SLOT_IDLE;
+        }
+#endif
         dst->bounds[2] = src->bounds[2];
         attachment->flags = 0;
         attachment->target.character = 0;
