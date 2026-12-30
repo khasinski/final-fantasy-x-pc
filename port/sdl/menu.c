@@ -2,6 +2,7 @@
  * returns when the player goes on. See "Escape menu" in docs/PLATFORM.md. */
 #include "sdl.h"
 #include "menu.h"
+#include "update.h"
 #include "ffx_features.h"
 #include "ffx_debug_menus.h"
 #include "../graphics/gs.h"
@@ -206,6 +207,15 @@ void sdlSettingsStart(int interactive)
         sdlSettings.dbgBlitzCheats = 1;
     }
     sdlFeaturesSync();
+#ifndef FFX_VERSION
+#define FFX_VERSION "dev"
+#endif
+    if (sdlSettings.checkUpdates && ffxOptions.window && ffxOptions.vsyncs == 0 &&
+        ffxOptions.frames == 0 && !ffxOptions.padScript && !ffxOptions.probe && !ffxOptions.effects) {
+        if (updateStartCheck(FFX_VERSION, &sdlSettings.lastUpdateCheck)) {
+            sdlSettingsSave();
+        }
+    }
 }
 
 void sdlSettingsSave(void)
@@ -626,7 +636,7 @@ static void mouse(SDL_Window *window, float x, float y, int click)
     if (place.what == MENU_AT_PAGE && click) {
         menuPage(&s_Menu, place.index);
     } else if (place.what == MENU_AT_ACTION) {
-        menuSelect(&s_Menu, menuRows(s_Menu.page), place.index);
+        menuSelect(&s_Menu, menuRowCount(&s_Menu), place.index);
     } else if (place.what == MENU_AT_ROW) {
         menuSelect(&s_Menu, place.index, 0);
     }
@@ -859,6 +869,10 @@ void sdlMenuRun(SDL_Window *window)
     }
     s_Menu.detectedPrompts = sdlGamepadPromptStyle();
     s_Menu.debugDiscMask = ffxDebugDiscMask();
+    s_Menu.updateTag[0] = 0;
+    if (sdlSettings.checkUpdates) {
+        updateGetAvailable(s_Menu.updateTag, sizeof(s_Menu.updateTag));
+    }
     s_Held = -1;
     menuOpen(&s_Menu);
     mouseMoved();
@@ -870,6 +884,10 @@ void sdlMenuRun(SDL_Window *window)
         repeat();
         answered();
         apply();
+        if (s_Menu.s.checkUpdates && !s_Menu.updateTag[0] &&
+            updateGetAvailable(s_Menu.updateTag, sizeof(s_Menu.updateTag))) {
+            s_Menu.dirty = 1;
+        }
         switch (s_Menu.want) {
         case MENU_WANT_DISC:
             ask(window);
@@ -883,6 +901,13 @@ void sdlMenuRun(SDL_Window *window)
         case MENU_WANT_DEBUG:
             ffxDebugRequest((FfxDebugAction)s_Menu.wantDebug);
             break;
+        case MENU_WANT_UPDATE: {
+            char url[UPDATE_URL_MAX];
+            if (updateBuildReleaseUrl(s_Menu.updateTag, url, sizeof(url)) == 0) {
+                SDL_OpenURL(url);
+            }
+            break;
+        }
         case MENU_WANT_QUIT:
             ffxStop("the player quit in the menu");
         }

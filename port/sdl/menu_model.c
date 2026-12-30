@@ -65,6 +65,7 @@ static const Choice s_Game[] = {
     CHOICE("Game speed", speed, s_Speed, 1, "F3 cycles speed. Hold Tab: as fast as possible."),
     CHOICE("PAL 60 Hz", pal60, s_OffOn, 0, "Run the PAL disc at full 60 Hz NTSC speed with pitch-correct audio."),
     CHOICE("Background pause", pauseInBackground, s_OffOn, 0, "Stop the game while another window is in front."),
+    CHOICE("Check for updates", checkUpdates, s_OffOn, 0, "Check GitHub at most once a day for a newer release."),
 };
 static const Choice s_Qol[] = {
     CHOICE("Cutscene skip", cutsceneSkip, s_OffOn, 0, "Press F5 or hold Start+Select to fast-forward cutscenes and dialogue."),
@@ -207,6 +208,16 @@ int menuRows(int page)
     return page == MENU_DISC ? DISC_ROWS : count;
 }
 
+int menuRowCount(const Menu *m)
+{
+    int n = menuRows(m->page);
+
+    if (m->page == MENU_GRAPHICS && m->updateTag[0] != 0) {
+        n++;
+    }
+    return n;
+}
+
 const char *menuPageName(int page)
 {
     static const char *const names[MENU_PAGES] = { "Graphics", "Controls", "Audio", "Game", "QoL", "Bugfixes", "Debug", "Disc & Saves" };
@@ -313,10 +324,19 @@ static const char *keyName(int scancode)
 void menuRow(const Menu *m, int row, MenuRow *r)
 {
     static char value[128];
+    static char updateLabel[128];
     int count, index;
     const Choice *c = choices(m->page, &count);
 
     memset(r, 0, sizeof(*r));
+    if (m->page == MENU_GRAPHICS && m->updateTag[0] != 0 && row == count) {
+        snprintf(updateLabel, sizeof(updateLabel), "New version %s available", m->updateTag);
+        r->label = updateLabel;
+        r->value = "Open...";
+        r->kind = MENU_ROW_OPEN;
+        r->help = "Confirm opens the GitHub release page in your browser.";
+        return;
+    }
     if (row < count) {
         c += row;
         r->label = c->label;
@@ -400,7 +420,7 @@ const char *menuHelp(const Menu *m)
     if (*m->status) {
         return m->status;
     }
-    if (m->row >= menuRows(m->page)) {
+    if (m->row >= menuRowCount(m)) {
         return actions[m->action];
     }
     menuRow(m, m->row, &r);
@@ -429,7 +449,7 @@ static void changed(Menu *m)
 
 void menuScroll(Menu *m, int rows)
 {
-    int most = menuRows(m->page) - MENU_VISIBLE;
+    int most = menuRowCount(m) - MENU_VISIBLE;
     int scroll = m->scroll + rows;
 
     scroll = scroll > most ? most : scroll;
@@ -440,7 +460,7 @@ void menuScroll(Menu *m, int rows)
 
 void menuSelect(Menu *m, int row, int action)
 {
-    int rows = menuRows(m->page);
+    int rows = menuRowCount(m);
 
     if (m->capturing || (row == m->row && (row < rows || action == m->action))) {
         return;
@@ -611,8 +631,10 @@ static void confirm(Menu *m)
     int count;
 
     choices(m->page, &count);
-    if (m->row >= menuRows(m->page)) {
+    if (m->row >= menuRowCount(m)) {
         act(m);
+    } else if (m->page == MENU_GRAPHICS && m->updateTag[0] != 0 && m->row == count) {
+        m->want = MENU_WANT_UPDATE;
     } else if (m->row < count) {
         step(m, 1, 1);
     } else if (m->page == MENU_CONTROLS) {
@@ -646,7 +668,7 @@ static void confirm(Menu *m)
 
 void menuInput(Menu *m, MenuInput input)
 {
-    int rows = menuRows(m->page), index;
+    int rows = menuRowCount(m), index;
 
     if (m->capturing) {
         if (input == MENU_BACK) {

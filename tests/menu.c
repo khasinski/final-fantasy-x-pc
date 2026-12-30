@@ -211,6 +211,17 @@ static void binding(void)
     CHECK(m.s.softResetPad == SDL_GAMEPAD_BUTTON_LEFT_STICK);
     menuInput(&m, MENU_CLEAR);
     CHECK(m.s.softResetKey == SDL_SCANCODE_UNKNOWN && m.s.softResetPad == PAD_UNBOUND);
+
+    /* Update available banner row on Graphics page opens GitHub release URL */
+    menuPage(&m, MENU_GRAPHICS);
+    CHECK(menuRowCount(&m) == menuRows(MENU_GRAPHICS));
+    strcpy(m.updateTag, "0.3.3-alpha");
+    CHECK(menuRowCount(&m) == menuRows(MENU_GRAPHICS) + 1);
+    menuSelect(&m, menuRows(MENU_GRAPHICS), 0);
+    menuRow(&m, m.row, &r);
+    CHECK(!strcmp(r.label, "New version 0.3.3-alpha available") && r.kind == MENU_ROW_OPEN);
+    menuInput(&m, MENU_CONFIRM);
+    CHECK(m.want == MENU_WANT_UPDATE);
 }
 
 static void file(void)
@@ -220,6 +231,7 @@ static void file(void)
     SDL_IOStream *f;
 
     a.fullscreen = 1, a.aspect = 3, a.resolution = 4, a.fpsCap = FPS_120, a.interpolate = 1, a.volume = 7, a.speed = 5, a.pal60 = 1,
+    a.checkUpdates = 0, a.lastUpdateCheck = 1767225600,
     a.buttonPrompts = PROMPTS_XBOX,
     a.cutsceneSkip = 1, a.encounters = 2, a.sharedAp = 1, a.alwaysSensor = 1, a.autosave = 1,
     a.fastSphereGrid = 1, a.lightningHud = 1, a.capture10x = 1, a.boostDrops = 1, a.luluOverdriveFix = 1,

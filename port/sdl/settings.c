@@ -22,6 +22,7 @@ const Settings settingsDefaults = {
     .sharpen = SHARPEN_SUBTLE,
     .aniso = ANISO_8X,
     .volume = VOLUME_STEPS, .vibration = VIBRATION_STEPS,
+    .checkUpdates = 1,
     .keys = {
         SDL_SCANCODE_1, SDL_SCANCODE_3, SDL_SCANCODE_Q, SDL_SCANCODE_E, SDL_SCANCODE_V, SDL_SCANCODE_C, SDL_SCANCODE_X, SDL_SCANCODE_Z,
         SDL_SCANCODE_BACKSPACE, SDL_SCANCODE_F, SDL_SCANCODE_G, SDL_SCANCODE_RETURN, SDL_SCANCODE_UP, SDL_SCANCODE_RIGHT,
@@ -49,7 +50,7 @@ static const Number s_Numbers[] = {
     NUMBER(aspect, ASPECT_COUNT - 1), NUMBER(wideHudEdge, 1), NUMBER(resolution, RESOLUTION_COUNT - 1), NUMBER(fullscreen, 1), NUMBER(vsync, VSYNC_COUNT - 1), NUMBER(scaling, SCALING_COUNT - 1), NUMBER(software, 2), NUMBER(showFps, 1),
     NUMBER(sharpen, SHARPEN_COUNT - 1), NUMBER(bloom, BLOOM_COUNT - 1), NUMBER(colorGrade, COLOR_COUNT - 1), NUMBER(crt, CRT_COUNT - 1), NUMBER(aniso, ANISO_COUNT - 1), NUMBER(smoothPacing, 1), NUMBER(cameraSmooth, 1), NUMBER(fpsCap, FPS_COUNT - 1), NUMBER(interpolate, 1),
     NUMBER(volume, VOLUME_STEPS), NUMBER(mute, 1), NUMBER(muteInBackground, 1), NUMBER(speed, SPEED_COUNT - 1),
-    NUMBER(pal60, 1), NUMBER(pauseInBackground, 1), NUMBER(buttonPrompts, PROMPTS_COUNT - 1), NUMBER(vibration, VIBRATION_STEPS),
+    NUMBER(pal60, 1), NUMBER(pauseInBackground, 1), NUMBER(checkUpdates, 1), NUMBER(buttonPrompts, PROMPTS_COUNT - 1), NUMBER(vibration, VIBRATION_STEPS),
     NUMBER(cutsceneSkip, 1), NUMBER(encounters, ENCOUNTERS_COUNT - 1), NUMBER(sharedAp, 1), NUMBER(alwaysSensor, 1),
     NUMBER(autosave, 1), NUMBER(fastSphereGrid, 1), NUMBER(lightningHud, 1),
     NUMBER(capture10x, 1), NUMBER(boostDrops, 1), NUMBER(luluOverdriveFix, 1), NUMBER(forceHighPoly, 1),
@@ -82,6 +83,14 @@ static void set(Settings *s, const char *name, const char *text)
     if (!strcmp(name, "disc")) {
         if (strlen(text) < sizeof(s->disc)) {
             strcpy(s->disc, text);
+        }
+        return;
+    }
+    if (!strcmp(name, "lastUpdateCheck")) {
+        char *end64;
+        long long ts = strtoll(text, &end64, 10);
+        if (end64 != text && !*end64 && ts >= 0) {
+            s->lastUpdateCheck = (int64_t)ts;
         }
         return;
     }
@@ -168,6 +177,7 @@ int settingsSave(const Settings *s, const char *path)
     }
     ok &= SDL_IOprintf(f, "key Soft reset = %d\n", s->softResetKey) > 0;
     ok &= SDL_IOprintf(f, "pad Soft reset = %d\n", s->softResetPad) > 0;
+    ok &= SDL_IOprintf(f, "lastUpdateCheck = %lld\n", (long long)s->lastUpdateCheck) > 0;
     ok &= SDL_CloseIO(f);
     if (!ok || !SDL_RenamePath(temporary, path)) {
         SDL_RemovePath(temporary);

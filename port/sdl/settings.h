@@ -2,6 +2,7 @@
 #define FFX_SETTINGS_H
 
 /* What the player sets in the Escape menu, and the file that keeps it. See "Escape menu" in docs/PLATFORM.md. */
+#include <stdint.h>
 
 enum { PAD_BUTTONS = 16, PAD_KEYS = PAD_BUTTONS + 8, SETTINGS_PATH = 1024 };
 enum { VSYNC_AUTO, VSYNC_ON, VSYNC_OFF, VSYNC_COUNT };
@@ -30,6 +31,8 @@ typedef struct Settings {
     int speed;                  /* index of settingsSpeeds */
     int pal60;
     int pauseInBackground;
+    int checkUpdates;           /* 1: check GitHub at most once per day for a newer release */
+    int64_t lastUpdateCheck;    /* Unix timestamp (seconds) of the last background update check */
     int buttonPrompts;          /* PROMPTS_* */
     int vibration;              /* 0 to VIBRATION_STEPS */
     /* Quality of Life */

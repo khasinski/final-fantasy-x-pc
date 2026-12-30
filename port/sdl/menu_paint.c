@@ -347,7 +347,7 @@ static void row(const Painter *p, const Menu *m, int index, float y)
 void menuPaint(MenuImage *image, const Menu *m)
 {
     Painter p = painter(image);
-    int rows = menuRows(m->page), i;
+    int rows = menuRowCount(m), i;
     float x = p.tabLeft;
 
     background(&p);
@@ -432,7 +432,7 @@ MenuPlace menuAt(const MenuImage *image, const Menu *m, float px, float py)
         }
     } else if (y >= ROW_TOP && y < ROW_TOP + MENU_VISIBLE * ROW_STEP && x < p.valueRight) {
         i = m->scroll + (int)(y - ROW_TOP) / ROW_STEP;
-        if (i < menuRows(m->page)) {
+        if (i < menuRowCount(m)) {
             place.what = MENU_AT_ROW;
             place.index = i;
             place.side = x < p.valueLeft ? 0 : x < p.valueMiddle ? -1 : 1;
