@@ -211,6 +211,16 @@ The battles were 3276800, 3276801, 3342336, 3342337, 25886790, 26607626, 3702784
 rows near the bottom of the display. Others affect most of the picture, including the trails
 in 38469634. These observations refer to one instant in each scene.
 
+### Frames that nobody sees
+
+With a window, the `hw` renderer sends its draws with the picture, at most 60 times a second. When the game runs faster, the
+draws of several frames wait together. Going backwards through them, `findDead` in `port/sdl/hw_gpu.c` leaves out what a later
+clear of the same buffer replaces completely, unless something reads the buffer in between as a texture or by blending. The
+picture is therefore the same as with every draw. The report at the end counts these draws as "hidden".
+
+The game's own drawing work still runs for each frame: whether a later frame needs this one is known only afterwards, and the
+list above shows how many scenes do. The `gs` and `soft` renderers draw everything.
+
 ## Coverage and transfers
 
 With AA1, the rasterizer estimates edge coverage on the short axis of a line or triangle edge. Edge pixels blend

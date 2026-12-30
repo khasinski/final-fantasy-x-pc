@@ -441,10 +441,10 @@ static void buildState(void)
             s->flags |= s_Indexed ? GS_INDEXED : 0;
             gsTexturePages(s, &texture);
             if (gsBitsPerPixel(s->fpsm) == 16 || (textureBits(psm) & ~s->fbmsk)) {
-                gsPagesOf(&target, s->fpsm, s->fbp, s->fbw, 0, 0, s->fbw * 64, (u32)(c->scissor >> 48 & 0x7FF) + 1);
+                gsSurfacePages(&target, s->fpsm, s->fbp, s->fbw, (u32)(c->scissor >> 48 & 0x7FF) + 1);
             }
             if ((s->flags & GS_Z_WRITE) && (s->zpsm != PSMZ24 || (textureBits(psm) & 0xFFFFFF))) {
-                gsPagesOf(&target, s->zpsm, s->zbp, s->fbw, 0, 0, s->fbw * 64, (u32)(c->scissor >> 48 & 0x7FF) + 1);
+                gsSurfacePages(&target, s->zpsm, s->zbp, s->fbw, (u32)(c->scissor >> 48 & 0x7FF) + 1);
             }
             if (gsPagesMeet(&texture, &target)) {
                 s->flags |= GS_FEEDBACK;
@@ -485,9 +485,9 @@ static void buildState(void)
     }
     s = &s_States[s_StateCount++];
     s_StateGen++;
-    gsPagesOf(&s_Targets, s->fpsm, s->fbp, s->fbw, 0, 0, s->fbw * 64, (u32)s_Window.y1);
+    gsSurfacePages(&s_Targets, s->fpsm, s->fbp, s->fbw, (u32)s_Window.y1);
     if (s->flags & GS_Z_WRITE) {
-        gsPagesOf(&s_Targets, s->zpsm, s->zbp, s->fbw, 0, 0, s->fbw * 64, (u32)s_Window.y1);
+        gsSurfacePages(&s_Targets, s->zpsm, s->zbp, s->fbw, (u32)s_Window.y1);
     }
     s_StateDirty = 0;
 }

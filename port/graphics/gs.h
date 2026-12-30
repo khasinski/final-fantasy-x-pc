@@ -71,7 +71,9 @@ u8 *pngReadPixels(const char *path, u32 *width, u32 *height);
 /* ---- gs_memory.c ---- */
 extern u32 *gsMemory;                                      /* 4 MB: what the program sent, and what was drawn if the pages are read */
 u32 gsPixelAddress(u32 psm, u32 bp, u32 bw, u32 x, u32 y);  /* in units of 4 bits */
+void gsReadRow(u32 psm, u32 bp, u32 bw, u32 x, u32 y, u32 count, u32 *out);      /* gsReadPixel for a piece of a line */
 void gsPagesOf(GsPages *pages, u32 psm, u32 bp, u32 bw, u32 x, u32 y, u32 w, u32 h);      /* adds the pages of a rectangle */
+void gsSurfacePages(GsPages *pages, u32 psm, u32 bp, u32 bw, u32 lines);      /* adds the pages of a buffer of bw * 64 pixels */
 void gsTransferPages(GsPages *pages, u32 psm, u32 bp, u32 bw, u32 x, u32 y, u32 w, u32 h);
 void gsSamplePages(GsPages *pages, const GsState *state, int direct);
 int gsPagesMeet(const GsPages *a, const GsPages *b);

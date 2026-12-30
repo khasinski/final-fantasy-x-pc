@@ -166,6 +166,29 @@ static int samplePages(void)
     return 0;
 }
 
+/* A row read through the page tables is what the pixels read one by one are, also across pages and the end of the memory. */
+static int rows(void)
+{
+    static const u32 formats[] = { PSMCT32, PSMCT24, PSMCT16, PSMCT16S, PSMT8, PSMT4, PSMT8H, PSMT4HL, PSMT4HH, PSMZ32, PSMZ24, PSMZ16, PSMZ16S };
+    static u32 row[600];
+
+    for (u32 i = 0; i < GS_WORDS; i++) {
+        gsMemory[i] = i * 2654435761u ^ i >> 7;
+    }
+    for (u32 f = 0; f < sizeof(formats) / sizeof(*formats); f++) {
+        for (u32 n = 0; n < 200; n++) {
+            u32 bp = n * 7919 % GS_BLOCKS, bw = n % 17, x = n * 37 % 300, y = n * 91 % 700, count = n * 3 + 1;
+
+            gsReadRow(formats[f], bp, bw, x, y, count, row);
+            for (u32 i = 0; i < count; i++) {
+                CHECK(row[i] == gsReadPixel(formats[f], bp, bw, x + i, y));
+            }
+        }
+    }
+    memset(gsMemory, 0, GS_WORDS * 4);
+    return 0;
+}
+
 int main(void)
 {
     /* A V4-32 UNPACK spans transfers while VIF1 gets a separate command. */
@@ -177,6 +200,7 @@ int main(void)
     GsVertex vertices[] = { { 16, 24, 10, { 128, 0, 0, 128 } }, { 80, 24, 10 }, { 16, 88, 10 } };
     GsPixel old = { 0, 2 }, pixel;
 
+    CHECK(!rows());
     CHECK(!samplePages());
     CHECK(!displayPages());
     CHECK(!movieFields());
