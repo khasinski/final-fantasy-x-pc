@@ -91,8 +91,8 @@ jobs:
       - name: Play a virtual controller
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get install -y python3-evdev "linux-modules-extra-$(uname -r)"
-          sudo modprobe uinput
+          sudo apt-get install -y python3-evdev
+          sudo modprobe uinput || ls -l /dev/uinput
           cargo build --locked --example pad
           sudo /usr/bin/python3 tests/virtual_pad.py target/debug/examples/pad
 
