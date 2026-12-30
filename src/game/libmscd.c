@@ -5,6 +5,11 @@
  * file tables, which differ per language. At the end is a separate printf replacement that keeps the last 128 lines. */
 #include "common.h"
 #include "file_source.h"
+#ifdef FFX_HOST
+#include "ffx_features.h"
+extern void ffxLog(const char *format, ...);
+extern void SndStopStream(void);
+#endif
 #include "ffx/yi_map.h"
 #include "ffx/atel_movie.h"
 #include "ffx/tex_anim.h"
@@ -1118,11 +1123,29 @@ int CdNextReadIndex(int index)
 static __inline__ int cdCheckQueue(void)
 {
     int i;
+#ifdef FFX_HOST
+    static int s_LoggedStandbyRead;
+    if (TkSndIsStandbyVoice() == 0) {
+        s_LoggedStandbyRead = 0;
+    }
+#endif
 
     for (i = 0; i < CD_QUEUE_LENGTH; i++) {
         if (g_CdChannels[i].active != 0) {
             if (TkSndIsStandbyVoice() != 0) {
+#ifdef FFX_HOST
+                /* On PC, disc reads are random-access file I/O with no DVD laser seek conflict.
+                 * Do not abort with movie_err(0x642); log once and let the read complete. */
+                if (!s_LoggedStandbyRead) {
+                    ffxLog("cd: file read while voice is in standby (0x642), continuing");
+                    s_LoggedStandbyRead = 1;
+                }
+                if (ffxCutsceneSkipActive) {
+                    SndStopStream();
+                }
+#else
                 movie_err(g_CdAssertZeroStr, (char *)g_CdSrcFileName, 0x642);
+#endif
             }
             break;
         }
@@ -1172,7 +1195,18 @@ int CdReadSync(int mode)
         for (i = 0; i < CD_QUEUE_LENGTH; i++) {
             if (g_CdChannels[i].active != 0) {
                 if (TkSndIsStandbyVoice() != 0) {
+#ifdef FFX_HOST
+                    static int s_LoggedStandbySync;
+                    if (!s_LoggedStandbySync) {
+                        ffxLog("cd: CdReadSync(1) while voice is in standby (0x67E), continuing");
+                        s_LoggedStandbySync = 1;
+                    }
+                    if (ffxCutsceneSkipActive) {
+                        SndStopStream();
+                    }
+#else
                     movie_err(g_CdAssertZeroStr, (char *)g_CdSrcFileName, 0x67E);
+#endif
                 }
                 return 1;
             }

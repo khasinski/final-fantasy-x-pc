@@ -136,6 +136,12 @@ s32 Native_00d5_VoiceStandby_Result(Actor *a, s32 *p, ScriptCtx *ctx)
 {
     s32 v = *p;
 
+    if (ffxCutsceneSkipActive) {
+        if (TkSndIsStandbyVoice() != 0) {
+            SndStopStream();
+        }
+        return 0;
+    }
     if (TkSndIsStandbyVoice() == 0) {
         SndStandbyStream(v);
     }
@@ -194,6 +200,10 @@ s32 Native_00d6_VoiceStart_Result(Actor *a, AtelOpState *op, ScriptCtx *ctx)
 {
     s32 v = AtelGetVoicePan();
 
+    if (ffxCutsceneSkipActive) {
+        SndStopStream();
+        return 0;
+    }
     SndStartStream2(v, AtelGetVagStreamVolume());
     return 0;
 }
