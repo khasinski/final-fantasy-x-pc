@@ -49,7 +49,8 @@ typedef struct HwDrawCall {
     u8 isFeedback;
     u8 texIsRt;
     u8 is3d;
-    u8 isDepthClear;        /* mid-frame CPU/GIF write to depth buffer (e.g. op_zbuf_fill); fixAlpha holds clear depth */
+    u8 isDepthClear;        /* 1: mid-frame CPU/GIF write to depth buffer (e.g. op_zbuf_fill); fixAlpha holds clear depth.
+                             * 2: the same for a frame buffer; fogcol holds its colour as RGBA8 */
     u32 texRtFbp;
     u32 texCacheSlot;       /* index into s_TexCache, or ~0u for white/RT */
     u32 uniform3dIdx;       /* index into s_Uniforms3d when is3d != 0 */
@@ -408,6 +409,7 @@ typedef struct HwRT {
     u64 vramBytes;
     u32 lastUsedFrame;
     u8 valid, drawn, cleared, cpuDirty, fpsm, hasAlpha;
+    u32 clearColor;         /* RGBA8, for the next pass when not cleared */
 } HwRT;
 
 typedef struct HwDepth {
@@ -433,29 +435,32 @@ static HwRT s_RTs[MAX_RTS];
 static HwDepth s_Depths[MAX_DEPTHS];
 static HwDepthTrack s_DepthTrack[MAX_DEPTHS];
 
-static void trackDepthSurface(const GsState *s, const GsWindow *win)
+static HwDepthTrack s_ColorTrack[MAX_DEPTHS];      /* the same for frame buffers: zbp and zpsm are those of the frame */
+
+static void trackSurface(HwDepthTrack *table, u32 bp, u32 bw, u32 psm, const GsWindow *win)
 {
+    static u32 next;
     int slot = -1, freeSlot = -1;
     for (int i = 0; i < MAX_DEPTHS; i++) {
-        if (s_DepthTrack[i].valid && s_DepthTrack[i].zbp == s->zbp) {
+        if (table[i].valid && table[i].zbp == bp) {
             slot = i;
             break;
         }
-        if (!s_DepthTrack[i].valid && freeSlot < 0) {
+        if (!table[i].valid && freeSlot < 0) {
             freeSlot = i;
         }
     }
     if (slot < 0) {
-        slot = freeSlot >= 0 ? freeSlot : 0;
-        memset(&s_DepthTrack[slot], 0, sizeof(s_DepthTrack[slot]));
+        slot = freeSlot >= 0 ? freeSlot : (int)(next++ % MAX_DEPTHS);
+        memset(&table[slot], 0, sizeof(table[slot]));
     }
-    HwDepthTrack *t = &s_DepthTrack[slot];
+    HwDepthTrack *t = &table[slot];
     t->fillActive = 0;
     u32 lh = win->y1 > 64 ? (u32)win->y1 : 64u;
-    if (!t->valid || t->fbw != s->fbw || t->zpsm != s->zpsm || lh > t->lh) {
-        t->zbp = s->zbp;
-        t->fbw = s->fbw;
-        t->zpsm = s->zpsm;
+    if (!t->valid || t->fbw != bw || t->zpsm != psm || lh > t->lh) {
+        t->zbp = bp;
+        t->fbw = bw;
+        t->zpsm = psm;
         if (lh > t->lh) {
             t->lh = lh;
         }
@@ -464,6 +469,54 @@ static void trackDepthSurface(const GsState *s, const GsWindow *win)
         t->valid = 1;
     }
 }
+
+static void trackSurfaces(const GsState *s, const GsWindow *win)
+{
+    trackSurface(s_DepthTrack, s->zbp, s->fbw, s->zpsm, win);
+    trackSurface(s_ColorTrack, s->fbp, s->fbw, s->fpsm, win);
+}
+
+/* The game wrote a block of a surface. Returns 1 when that completes a fill of the whole surface with one value. */
+static int trackFill(HwDepthTrack *t, const FfxBlockWrite *write)
+{
+    u32 page = write->block / 32;
+    const u32 *words = gsMemory + write->block * 64;
+    int half = (t->zpsm & 15u) == PSMCT16 || (t->zpsm & 15u) == PSMCT16S, uniform = 1;
+    u32 used = (t->zpsm & 15u) == PSMCT24 ? 0x00FFFFFFu : 0xFFFFFFFFu, first = words[0] & used;
+
+    if (!t->valid || !(t->pages.bits[page / 64] >> (page % 64) & 1u)) {
+        return 0;
+    }
+    if (half && (first & 0xFFFFu) != first >> 16) {
+        uniform = 0;
+    }
+    for (int k = 1; uniform && k < 64; k++) {
+        uniform = (words[k] & used) == first;
+    }
+    if (!uniform) {
+        t->fillActive = 0;
+        return 0;
+    }
+    if (!t->fillActive) {
+        t->fillActive = 1;
+        t->fillWord = first;
+        memset(&t->fillPages, 0, sizeof(t->fillPages));
+    } else if (t->fillWord != first) {
+        t->fillActive = 0;
+        return 0;
+    }
+    t->fillPages.bits[page / 64] |= 1ull << (page % 64);
+    for (int w = 0; w < GS_PAGES / 64; w++) {
+        if (t->pages.bits[w] & ~t->fillPages.bits[w]) {
+            return 0;
+        }
+    }
+    t->fillActive = 0;
+    return 1;
+}
+
+static HwDrawCall *appendClear(u8 kind);
+
 static GsPages s_DrawnPages;
 static GsPages s_CpuDirtyPages;
 static GsPages s_HighWrittenPages; /* bits 24..31 were written after the last draw with alpha: textures lie there, a readback must keep them */
@@ -1554,7 +1607,13 @@ static void hwRecord(SDL_GPUCommandBuffer *commands)
                 curFbp = ~0u;
                 curZbp = ~0u;
             }
-            for (int d = 0; d < MAX_DEPTHS; d++) {
+            for (int r = 0; dc->isDepthClear == 2 && r < MAX_RTS; r++) {
+                if (s_RTs[r].valid && s_RTs[r].fbp == dc->fbp) {
+                    s_RTs[r].cleared = 0;
+                    s_RTs[r].clearColor = dc->fogcol;
+                }
+            }
+            for (int d = 0; dc->isDepthClear == 1 && d < MAX_DEPTHS; d++) {
                 if (s_Depths[d].valid && s_Depths[d].zbp == dc->zbp) {
                     s_Depths[d].cleared = 0;
                     s_Depths[d].clearDepth = dc->fixAlpha;
@@ -1709,7 +1768,8 @@ static void hwRecord(SDL_GPUCommandBuffer *commands)
 
             SDL_GPUColorTargetInfo colorTarget = {
                 .texture = curRt->tex,
-                .clear_color = { 0, 0, 0, 0 },
+                .clear_color = { (float)(curRt->clearColor & 255u) / 255.0f, (float)(curRt->clearColor >> 8 & 255u) / 255.0f,
+                                 (float)(curRt->clearColor >> 16 & 255u) / 255.0f, (float)(curRt->clearColor >> 24) / 255.0f },
                 .load_op = curRt->cleared ? SDL_GPU_LOADOP_LOAD : SDL_GPU_LOADOP_CLEAR,
                 .store_op = SDL_GPU_STOREOP_STORE,
             };
@@ -1722,6 +1782,7 @@ static void hwRecord(SDL_GPUCommandBuffer *commands)
                 .stencil_store_op = SDL_GPU_STOREOP_DONT_CARE,
             };
             curRt->cleared = 1;
+            curRt->clearColor = 0;
             if (!curRt->drawn) {
                 curRt->drawn = 1;
                 s_RtGen++;
@@ -2043,6 +2104,7 @@ static void hwOpenOnMain(void *arg)
         s_Depths[i].cleared = 0;
     }
     memset(s_DepthTrack, 0, sizeof(s_DepthTrack));
+    memset(s_ColorTrack, 0, sizeof(s_ColorTrack));
 }
 
 static const char *hwOpen(void)
@@ -2545,7 +2607,7 @@ static void hwDrawVertices(const GsState *s, u32 stateGen, const u32 *palette, u
     dc->texRtFbp = texRtFbp;
     dc->texCacheSlot = texSlot;
     dc->uniform3dIdx = 0;
-    trackDepthSurface(s, win);
+    trackSurfaces(s, win);
     s_CachedState = *s;
     s_CachedStateGen = stateGen;
     s_CachedPalKey = paletteKey;
@@ -2758,13 +2820,23 @@ static void hwDrawStaticMap(const GsState *s, u32 stateGen, const u32 *palette, 
     dc->texRtFbp = texRtFbp;
     dc->texCacheSlot = texSlot;
     dc->uniform3dIdx = uIdx;
-    trackDepthSurface(s, win);
+    trackSurfaces(s, win);
 }
 
 static void hwDrawPrims(const GsState *states, u32 stateCount, const u32 (*palettes)[256], u32 paletteCount, const GsPrim *prims, u32 count)
 {
     /* Unused when drawVertices is active; kept non-NULL to satisfy FfxRenderer contract */
     (void)states; (void)stateCount; (void)palettes; (void)paletteCount; (void)prims; (void)count;
+}
+
+static HwDrawCall *appendClear(u8 kind)
+{
+    s_Draws = growArray(s_Draws, &s_DrawRoom, s_DrawCount + 1, sizeof(*s_Draws));
+    HwDrawCall *dc = &s_Draws[s_DrawCount++];
+    memset(dc, 0, sizeof(*dc));
+    dc->isDepthClear = kind;
+    dc->texCacheSlot = ~0u;
+    return dc;
 }
 
 static void hwWritten(const FfxBlockWrite *blocks, u32 count)
@@ -2801,66 +2873,51 @@ static void hwWritten(const FfxBlockWrite *blocks, u32 count)
                 s_RTs[r].hasAlpha = 0;
             }
         }
+        /* The game blackens the frame buffer between two draws by writing to it (e.g. behind a lens that shows a copy of the
+         * scene). An upload before the next pass would come before the draws that are already waiting: clear it in its turn. */
+        for (int d = 0; s_DrawCount > 0 && d < MAX_DEPTHS; d++) {
+            HwDepthTrack *t = &s_ColorTrack[d];
+            if (!trackFill(t, &blocks[i])) {
+                continue;
+            }
+            for (int r = 0; r < MAX_RTS; r++) {
+                if (s_RTs[r].valid && s_RTs[r].fbp == t->zbp && s_RTs[r].fbw == t->fbw) {
+                    u32 c = t->fillWord;
+                    if (t->zpsm == PSMCT24) {
+                        c |= 0x80000000u;
+                    } else if (t->zpsm == PSMCT16 || t->zpsm == PSMCT16S) {
+                        c = (c & 0x1Fu) << 3 | (c >> 5 & 0x1Fu) << 11 | (c >> 10 & 0x1Fu) << 19 | (c & 0x8000u) << 16;
+                    }
+                    s_RTs[r].cpuDirty = 0;
+                    for (int w = 0; w < GS_PAGES / 64; w++) {
+                        s_CpuDirtyPages.bits[w] &= ~t->pages.bits[w];
+                    }
+                    HwDrawCall *dc = appendClear(2);
+                    dc->fbp = t->zbp;
+                    dc->fbw = t->fbw;
+                    dc->zbp = ~0u;
+                    dc->fogcol = c;
+                }
+            }
+        }
         /* Mid-frame uniform fill of an entire depth buffer (e.g. op_zbuf_fill(0) in Delta Attack,
          * Magus Sisters summon, Scan, etc.): trigger only once all pages of that depth buffer
          * have been filled with the same depth value, using that buffer's own zpsm. */
         for (int d = 0; d < MAX_DEPTHS; d++) {
             HwDepthTrack *t = &s_DepthTrack[d];
-            if (!t->valid || !((t->pages.bits[page / 64] >> (page % 64)) & 1ull)) {
+            if (!trackFill(t, &blocks[i])) {
                 continue;
             }
-            u32 zMask = (t->zpsm == PSMZ24) ? 0x00FFFFFFu : 0xFFFFFFFFu;
-            const u32 *blkWords = gsMemory + blocks[i].block * 64;
-            u32 w0 = blkWords[0] & zMask;
-            int uniform = 1;
-            if (t->zpsm == PSMZ16 || t->zpsm == PSMZ16S) {
-                if ((w0 & 0xFFFFu) != (w0 >> 16)) {
-                    uniform = 0;
-                }
-            }
-            for (int k = 1; uniform && k < 64; k++) {
-                if ((blkWords[k] & zMask) != w0) {
-                    uniform = 0;
-                }
-            }
-            if (!uniform) {
-                t->fillActive = 0;
-                continue;
-            }
-            if (!t->fillActive) {
-                t->fillActive = 1;
-                t->fillWord = w0;
-                memset(&t->fillPages, 0, sizeof(t->fillPages));
-            } else if (t->fillWord != w0) {
-                t->fillActive = 0;
-                continue;
-            }
-            t->fillPages.bits[page / 64] |= bit;
-            int complete = 1;
-            for (int w = 0; w < GS_PAGES / 64; w++) {
-                if ((t->fillPages.bits[w] & t->pages.bits[w]) != t->pages.bits[w]) {
-                    complete = 0;
-                    break;
-                }
-            }
-            if (!complete) {
-                continue;
-            }
-            t->fillActive = 0;
             float clearZ = t->zpsm == PSMZ32 ? (float)t->fillWord * (1.0f / 4294967295.0f)
                          : t->zpsm == PSMZ24 ? (float)(t->fillWord & 0x00FFFFFFu) * (1.0f / 16777215.0f)
                          : (float)(t->fillWord & 0xFFFFu) * (1.0f / 65535.0f);
             if (s_DrawCount > 0) {
-                if (s_Draws[s_DrawCount - 1].isDepthClear && s_Draws[s_DrawCount - 1].zbp == t->zbp) {
+                if (s_Draws[s_DrawCount - 1].isDepthClear == 1 && s_Draws[s_DrawCount - 1].zbp == t->zbp) {
                     s_Draws[s_DrawCount - 1].fixAlpha = clearZ;
                 } else {
-                    s_Draws = growArray(s_Draws, &s_DrawRoom, s_DrawCount + 1, sizeof(*s_Draws));
-                    HwDrawCall *dc = &s_Draws[s_DrawCount++];
-                    memset(dc, 0, sizeof(*dc));
+                    HwDrawCall *dc = appendClear(1);
                     dc->zbp = t->zbp;
                     dc->fixAlpha = clearZ;
-                    dc->isDepthClear = 1;
-                    dc->texCacheSlot = ~0u;
                 }
             } else {
                 for (int j = 0; j < MAX_DEPTHS; j++) {
