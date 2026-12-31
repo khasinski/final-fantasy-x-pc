@@ -421,9 +421,49 @@ typedef struct HwDepth {
     u8 valid, cleared;
 } HwDepth;
 
+typedef struct HwDepthTrack {
+    u32 zbp, fbw, zpsm, lh;
+    GsPages pages;
+    GsPages fillPages;
+    u32 fillWord;
+    u8 valid, fillActive;
+} HwDepthTrack;
+
 static HwRT s_RTs[MAX_RTS];
 static HwDepth s_Depths[MAX_DEPTHS];
-static u32 s_ActiveZbp, s_ActiveZpsm;
+static HwDepthTrack s_DepthTrack[MAX_DEPTHS];
+
+static void trackDepthSurface(const GsState *s, const GsWindow *win)
+{
+    int slot = -1, freeSlot = -1;
+    for (int i = 0; i < MAX_DEPTHS; i++) {
+        if (s_DepthTrack[i].valid && s_DepthTrack[i].zbp == s->zbp) {
+            slot = i;
+            break;
+        }
+        if (!s_DepthTrack[i].valid && freeSlot < 0) {
+            freeSlot = i;
+        }
+    }
+    if (slot < 0) {
+        slot = freeSlot >= 0 ? freeSlot : 0;
+        memset(&s_DepthTrack[slot], 0, sizeof(s_DepthTrack[slot]));
+    }
+    HwDepthTrack *t = &s_DepthTrack[slot];
+    t->fillActive = 0;
+    u32 lh = win->y1 > 64 ? (u32)win->y1 : 64u;
+    if (!t->valid || t->fbw != s->fbw || t->zpsm != s->zpsm || lh > t->lh) {
+        t->zbp = s->zbp;
+        t->fbw = s->fbw;
+        t->zpsm = s->zpsm;
+        if (lh > t->lh) {
+            t->lh = lh;
+        }
+        memset(&t->pages, 0, sizeof(t->pages));
+        gsSurfacePages(&t->pages, t->zpsm, t->zbp, t->fbw, t->lh);
+        t->valid = 1;
+    }
+}
 static GsPages s_DrawnPages;
 static GsPages s_CpuDirtyPages;
 static GsPages s_HighWrittenPages; /* bits 24..31 were written after the last draw with alpha: textures lie there, a readback must keep them */
@@ -2002,6 +2042,7 @@ static void hwOpenOnMain(void *arg)
     for (int i = 0; i < MAX_DEPTHS; i++) {
         s_Depths[i].cleared = 0;
     }
+    memset(s_DepthTrack, 0, sizeof(s_DepthTrack));
 }
 
 static const char *hwOpen(void)
@@ -2086,12 +2127,20 @@ static void hwDrawVertices(const GsState *s, u32 stateGen, const u32 *palette, u
     const GsWindow *win = (const GsWindow *)windowPtr;
 
     /* Split untextured src-alpha triangles that straddle As=128 so <=128 uses
-     * HW_BLEND_SRC_ALPHA and >=128 uses HW_BLEND_SRC_ALPHA_OVER (exact PS2 blend). */
+     * HW_BLEND_SRC_ALPHA and >=128 uses HW_BLEND_SRC_ALPHA_OVER (only when
+     * max(rgb)*max(alpha) <= 255*128 so shader output Cs*(1+t) never clips). */
     if (kind == GS_TRIANGLE && gouraud && !(s->flags & GS_TEXTURE) && (s->flags & GS_BLEND) &&
         (s->alpha & 0xFFu) == 0x44u) {
+        u32 maxRgb = 0, maxA = 0;
+        for (int k = 0; k < 3; k++) {
+            if (v[k].rgba[0] > maxRgb) maxRgb = v[k].rgba[0];
+            if (v[k].rgba[1] > maxRgb) maxRgb = v[k].rgba[1];
+            if (v[k].rgba[2] > maxRgb) maxRgb = v[k].rgba[2];
+            if (v[k].rgba[3] > maxA) maxA = v[k].rgba[3];
+        }
         int o0 = v[0].rgba[3] > 128u, o1 = v[1].rgba[3] > 128u, o2 = v[2].rgba[3] > 128u;
         int u0 = v[0].rgba[3] < 128u, u1 = v[1].rgba[3] < 128u, u2 = v[2].rgba[3] < 128u;
-        if ((o0 || o1 || o2) && (u0 || u1 || u2)) {
+        if (maxRgb * maxA <= 255u * 128u && (o0 || o1 || o2) && (u0 || u1 || u2)) {
             if ((o0 + o1 + o2) == 1 && (u0 + u1 + u2) == 1) {
                 /* One vertex >128, one <128, one ==128: single cut into 2 triangles */
                 int hi = o0 ? 0 : o1 ? 1 : 2;
@@ -2255,11 +2304,17 @@ static void hwDrawVertices(const GsState *s, u32 stateGen, const u32 *palette, u
     u8 isFeedback = (s->flags & GS_FEEDBACK) != 0;
     int overAlpha = 0;
     if (!(s->flags & GS_TEXTURE) && (s->flags & GS_BLEND)) {
+        u32 maxRgb = 0, maxA = 0;
         for (u32 k = 0; k < nVerts; k++) {
-            if ((out[k].rgba >> 24) > 128u) {
-                overAlpha = 1;
-                break;
-            }
+            u32 c = out[k].rgba;
+            u32 r = c & 255u, g = (c >> 8) & 255u, b = (c >> 16) & 255u, a = c >> 24;
+            if (r > maxRgb) maxRgb = r;
+            if (g > maxRgb) maxRgb = g;
+            if (b > maxRgb) maxRgb = b;
+            if (a > maxA) maxA = a;
+        }
+        if (maxA > 128u && maxRgb * maxA <= 255u * 128u) {
+            overAlpha = 1;
         }
     }
 
@@ -2488,8 +2543,7 @@ static void hwDrawVertices(const GsState *s, u32 stateGen, const u32 *palette, u
     dc->texRtFbp = texRtFbp;
     dc->texCacheSlot = texSlot;
     dc->uniform3dIdx = 0;
-    s_ActiveZbp = s->zbp;
-    s_ActiveZpsm = s->zpsm;
+    trackDepthSurface(s, win);
     s_CachedState = *s;
     s_CachedStateGen = stateGen;
     s_CachedPalKey = paletteKey;
@@ -2702,8 +2756,7 @@ static void hwDrawStaticMap(const GsState *s, u32 stateGen, const u32 *palette, 
     dc->texRtFbp = texRtFbp;
     dc->texCacheSlot = texSlot;
     dc->uniform3dIdx = uIdx;
-    s_ActiveZbp = s->zbp;
-    s_ActiveZpsm = s->zpsm;
+    trackDepthSurface(s, win);
 }
 
 static void hwDrawPrims(const GsState *states, u32 stateCount, const u32 (*palettes)[256], u32 paletteCount, const GsPrim *prims, u32 count)
@@ -2746,40 +2799,72 @@ static void hwWritten(const FfxBlockWrite *blocks, u32 count)
                 s_RTs[r].hasAlpha = 0;
             }
         }
-        /* Mid-frame CPU/GIF write to a depth buffer (e.g. op_zbuf_fill(0) in Delta Attack,
-         * Magus Sisters summon, Scan, etc.): record a depth clear at this exact point in s_Draws. */
-        u32 matchedZbp = ~0u;
+        /* Mid-frame uniform fill of an entire depth buffer (e.g. op_zbuf_fill(0) in Delta Attack,
+         * Magus Sisters summon, Scan, etc.): trigger only once all pages of that depth buffer
+         * have been filled with the same depth value, using that buffer's own zpsm. */
         for (int d = 0; d < MAX_DEPTHS; d++) {
-            if (s_Depths[d].valid && s_Depths[d].zbp / 32u == page) {
-                matchedZbp = s_Depths[d].zbp;
-                break;
+            HwDepthTrack *t = &s_DepthTrack[d];
+            if (!t->valid || !((t->pages.bits[page / 64] >> (page % 64)) & 1ull)) {
+                continue;
             }
-        }
-        if (matchedZbp == ~0u && s_DrawCount > 0 && s_ActiveZbp / 32u == page) {
-            matchedZbp = s_ActiveZbp;
-        }
-        if (matchedZbp != ~0u) {
-            u32 word = gsMemory[blocks[i].block * 64];
-            float clearZ = s_ActiveZpsm == PSMZ32 ? (float)word * (1.0f / 4294967295.0f)
-                         : s_ActiveZpsm == PSMZ24 ? (float)(word & 0x00FFFFFFu) * (1.0f / 16777215.0f)
-                         : (float)(word & 0xFFFFu) * (1.0f / 65535.0f);
+            u32 zMask = (t->zpsm == PSMZ24) ? 0x00FFFFFFu : 0xFFFFFFFFu;
+            const u32 *blkWords = gsMemory + blocks[i].block * 64;
+            u32 w0 = blkWords[0] & zMask;
+            int uniform = 1;
+            if (t->zpsm == PSMZ16 || t->zpsm == PSMZ16S) {
+                if ((w0 & 0xFFFFu) != (w0 >> 16)) {
+                    uniform = 0;
+                }
+            }
+            for (int k = 1; uniform && k < 64; k++) {
+                if ((blkWords[k] & zMask) != w0) {
+                    uniform = 0;
+                }
+            }
+            if (!uniform) {
+                t->fillActive = 0;
+                continue;
+            }
+            if (!t->fillActive) {
+                t->fillActive = 1;
+                t->fillWord = w0;
+                memset(&t->fillPages, 0, sizeof(t->fillPages));
+            } else if (t->fillWord != w0) {
+                t->fillActive = 0;
+                continue;
+            }
+            t->fillPages.bits[page / 64] |= bit;
+            int complete = 1;
+            for (int w = 0; w < GS_PAGES / 64; w++) {
+                if ((t->fillPages.bits[w] & t->pages.bits[w]) != t->pages.bits[w]) {
+                    complete = 0;
+                    break;
+                }
+            }
+            if (!complete) {
+                continue;
+            }
+            t->fillActive = 0;
+            float clearZ = t->zpsm == PSMZ32 ? (float)t->fillWord * (1.0f / 4294967295.0f)
+                         : t->zpsm == PSMZ24 ? (float)(t->fillWord & 0x00FFFFFFu) * (1.0f / 16777215.0f)
+                         : (float)(t->fillWord & 0xFFFFu) * (1.0f / 65535.0f);
             if (s_DrawCount > 0) {
-                if (s_Draws[s_DrawCount - 1].isDepthClear && s_Draws[s_DrawCount - 1].zbp == matchedZbp) {
+                if (s_Draws[s_DrawCount - 1].isDepthClear && s_Draws[s_DrawCount - 1].zbp == t->zbp) {
                     s_Draws[s_DrawCount - 1].fixAlpha = clearZ;
                 } else {
                     s_Draws = growArray(s_Draws, &s_DrawRoom, s_DrawCount + 1, sizeof(*s_Draws));
                     HwDrawCall *dc = &s_Draws[s_DrawCount++];
                     memset(dc, 0, sizeof(*dc));
-                    dc->zbp = matchedZbp;
+                    dc->zbp = t->zbp;
                     dc->fixAlpha = clearZ;
                     dc->isDepthClear = 1;
                     dc->texCacheSlot = ~0u;
                 }
             } else {
-                for (int d = 0; d < MAX_DEPTHS; d++) {
-                    if (s_Depths[d].valid && s_Depths[d].zbp == matchedZbp) {
-                        s_Depths[d].cleared = 0;
-                        s_Depths[d].clearDepth = clearZ;
+                for (int j = 0; j < MAX_DEPTHS; j++) {
+                    if (s_Depths[j].valid && s_Depths[j].zbp == t->zbp) {
+                        s_Depths[j].cleared = 0;
+                        s_Depths[j].clearDepth = clearZ;
                     }
                 }
             }
