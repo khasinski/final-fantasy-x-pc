@@ -171,7 +171,7 @@ jobs:
               "dwmapi.dll", "gdi32.dll", "imm32.dll", "kernel32.dll", "msvcrt.dll",
               "ole32.dll", "oleaut32.dll", "opengl32.dll", "rpcrt4.dll",
               "setupapi.dll", "shcore.dll", "shell32.dll", "ucrtbase.dll",
-              "user32.dll", "version.dll", "winmm.dll", "ws2_32.dll",
+              "user32.dll", "version.dll", "winhttp.dll", "winmm.dll", "ws2_32.dll",
           }
           bad = [d for d in dlls if d.lower() not in allowed and not d.lower().startswith(allowed_prefixes)]
           if bad:
