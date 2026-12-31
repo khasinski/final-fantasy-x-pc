@@ -428,12 +428,13 @@ void MovieDrawMemFrame(void) {
 
     if (mode == 2 && g_MovieMemActive != 0) {
         MovieWork *mw = (MovieWork *)g_MovieMemWork;
+#ifndef __mips__
+        /* A full-screen film (the Farplane) is decoded into the frame buffer and the scene is drawn over it: it fits a 4:3 screen only. */
+        if (mw->frameReady != 0 && (mw->flags & MOVIE_MEM_FULL_SCREEN)) {
+            ffxWideForce43();
+        }
+#endif
         if (mw->frameReady != 0 && mw->drawSprite != 0) {
-            /* Full-screen looping video backdrops (e.g. the Farplane) are 4:3 FMV sprites;
-             * keep them in native 4:3 pillarbox so the video is not stretched in 16:9/21:9. */
-            if (mw->width >= 480 && mw->height >= 200) {
-                ffxWideForce43();
-            }
             sceGsSyncPath(0, 0);
             ch = sceDmaGetChan(2);
             psm = (mw->output16 == 0) ? 0 : mode;
