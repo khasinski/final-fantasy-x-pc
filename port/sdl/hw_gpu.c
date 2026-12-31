@@ -1534,9 +1534,23 @@ static void hwRecord(SDL_GPUCommandBuffer *commands)
         for (u32 i = 0; i < s_PendingTexCount; i++) {
             HwPendingTex *pt = &s_PendingTex[i];
             HwTexEntry *e = &s_TexCache[pt->slot];
+            /* Skip mipmap generation for textures containing alpha==0 cutout pixels (meshes,
+             * grates, nets, foliage): GPU box-filter mipmaps average alpha=0 holes with opaque
+             * wires into alpha>0, causing ATST=GREATER/NOTEQUAL 0 to pass and fill holes solid. */
+            int hasAlphaZero = 0;
+            const u32 *px = (const u32 *)(s_TexStaging + pt->byteOffset);
+            u32 nPx = pt->width * pt->height;
+            for (u32 p = 0; p < nPx; p++) {
+                if ((px[p] & 0xFF000000u) == 0u) {
+                    hasAlphaZero = 1;
+                    break;
+                }
+            }
             u32 levels = 1;
-            for (u32 dim = pt->width > pt->height ? pt->width : pt->height; dim >= 16 && levels < 6; dim >>= 1) {
-                levels++;
+            if (!hasAlphaZero) {
+                for (u32 dim = pt->width > pt->height ? pt->width : pt->height; dim >= 16 && levels < 6; dim >>= 1) {
+                    levels++;
+                }
             }
             if (!e->gpuTex || e->gpuW != pt->width || e->gpuH != pt->height || e->gpuMipLevels != (u8)levels) {
                 if (e->gpuTex) {
