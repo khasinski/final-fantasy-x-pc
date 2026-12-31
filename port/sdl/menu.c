@@ -3,6 +3,7 @@
 #include "sdl.h"
 #include "menu.h"
 #include "update.h"
+#include "update_install.h"
 #include "ffx_features.h"
 #include "ffx_debug_menus.h"
 #include "../graphics/gs.h"
@@ -843,6 +844,22 @@ static void openEditor(const char *card)
     SDL_free(path);
 }
 
+static void updateProgress(void)
+{
+    char why[UPDATE_ERROR_MAX];
+    int percent, state = updateInstallState(&percent, why, sizeof(why));
+
+    if (state != s_Menu.updateState || percent != s_Menu.updatePercent) {
+        if (state != s_Menu.updateState && state == UPDATE_FAILED) {
+            ffxLog("update: %s", why);
+        }
+        s_Menu.updateState = state;
+        s_Menu.updatePercent = percent;
+        SDL_strlcpy(s_Menu.updateWhy, why, sizeof(s_Menu.updateWhy));
+        s_Menu.dirty = 1;
+    }
+}
+
 static void apply(void)
 {
     if (!s_Menu.changed) {
@@ -882,8 +899,16 @@ void sdlMenuRun(SDL_Window *window)
     if (sdlSettings.checkUpdates) {
         updateGetAvailable(s_Menu.updateTag, sizeof(s_Menu.updateTag));
     }
+    s_Menu.updateCan = updateInstallPossible(FFX_VERSION);
+    updateProgress();
     s_Held = -1;
     menuOpen(&s_Menu);
+    if (s_Menu.updateTag[0] && s_Menu.updateState == UPDATE_IDLE) {
+        char text[128];
+
+        snprintf(text, sizeof(text), "New version %s: see the last row of Graphics.", s_Menu.updateTag);
+        menuStatus(&s_Menu, text);
+    }
     mouseMoved();
     ffxLog("menu: open");
     while (s_Menu.open) {
@@ -905,6 +930,7 @@ void sdlMenuRun(SDL_Window *window)
             s_Menu.updateTag[0] = 0;
             s_Menu.dirty = 1;
         }
+        updateProgress();
         switch (s_Menu.want) {
         case MENU_WANT_DISC:
             ask(window);
@@ -920,7 +946,10 @@ void sdlMenuRun(SDL_Window *window)
             break;
         case MENU_WANT_UPDATE: {
             char url[UPDATE_URL_MAX];
-            if (updateBuildReleaseUrl(s_Menu.updateTag, url, sizeof(url)) == 0) {
+
+            if (s_Menu.updateState == UPDATE_IDLE && s_Menu.updateCan && updateInstallStart(s_Menu.updateTag) == 0) {
+                ffxLog("update: install %s", s_Menu.updateTag);
+            } else if (updateBuildReleaseUrl(s_Menu.updateTag, url, sizeof(url)) == 0) {
                 SDL_OpenURL(url);
             }
             break;

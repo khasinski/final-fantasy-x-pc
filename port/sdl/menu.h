@@ -30,6 +30,8 @@ typedef struct Menu {
     char status[160];           /* stands in place of the row's help until the next move */
     const char *disc, *card;    /* in use now; card may be 0 */
     int editor;                 /* the save editor lies next to the game */
+    int updateState, updatePercent, updateCan;      /* UPDATE_* of update_install.h; can it be installed from here? */
+    char updateWhy[160];        /* when it failed */
     char updateTag[64];         /* non-empty when a newer GitHub release tag is available */
 } Menu;
 

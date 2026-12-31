@@ -117,6 +117,21 @@ int updateVersionHasNumber(const char *ver)
     return pv.valid;
 }
 
+int updateVersionIsRelease(const char *ver)
+{
+    const char *p;
+
+    if (!updateVersionHasNumber(ver)) {
+        return 0;
+    }
+    for (p = ver; *p; p++) {
+        if (isGitDescribeTail(p) || strcmp(p, "-dirty") == 0) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 int updateTagValid(const char *tag)
 {
     size_t len, i;

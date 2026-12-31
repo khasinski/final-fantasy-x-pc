@@ -2,7 +2,7 @@
 #define FFX_UPDATE_H
 
 /* Asynchronous GitHub release update check for the Escape menu.
- * Stage 1 only: notifies the player and opens the official release page in their browser. */
+ * update_install.h puts the new release in place; where it cannot, the menu opens the release page in the browser. */
 #include <stddef.h>
 #include <stdint.h>
 
@@ -17,6 +17,8 @@ enum {
 /* Pure version, cache, schedule & JSON helpers (offline-testable without network or SDL). */
 int updateVersionHasNumber(const char *ver);
 int updateTagValid(const char *tag);
+/* A version as a release has it, not that of a build between two ("0.3.3-alpha-7-g6e6034b9", "-dirty", "dev") */
+int updateVersionIsRelease(const char *ver);
 int updateVersionCompare(const char *a, const char *b);
 int updateParseReleaseJson(const char *body, size_t len, char *tagOut, size_t tagOutSize);
 int updateBuildReleaseUrl(const char *tag, char *urlOut, size_t urlOutSize);

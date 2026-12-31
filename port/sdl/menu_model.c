@@ -1,5 +1,6 @@
 /* What the Escape menu holds and how it reacts. */
 #include "menu.h"
+#include "update_install.h"
 #include "ffx_debug_menus.h"
 #include <SDL3/SDL.h>
 #include <stddef.h>
@@ -324,17 +325,35 @@ static const char *keyName(int scancode)
 void menuRow(const Menu *m, int row, MenuRow *r)
 {
     static char value[128];
-    static char updateLabel[128];
     int count, index;
     const Choice *c = choices(m->page, &count);
 
     memset(r, 0, sizeof(*r));
     if (m->page == MENU_GRAPHICS && m->updateTag[0] != 0 && row == count) {
-        snprintf(updateLabel, sizeof(updateLabel), "New version %s available", m->updateTag);
-        r->label = updateLabel;
-        r->value = "Open...";
+        r->label = "Update";
+        r->value = value;
         r->kind = MENU_ROW_OPEN;
-        r->help = "Confirm opens the GitHub release page in your browser.";
+        switch (m->updateState) {
+        case UPDATE_IDLE:
+            snprintf(value, sizeof(value), "%s %s", m->updateCan ? "Install" : "Open the page of", m->updateTag);
+            r->help = m->updateCan ? "Confirm downloads and installs it. Saves and settings stay." : "Confirm opens the GitHub release page in your browser.";
+            break;
+        case UPDATE_DOWNLOADING:
+            snprintf(value, sizeof(value), "Downloading %d%%", m->updatePercent);
+            r->help = "You can go on playing meanwhile.";
+            break;
+        case UPDATE_INSTALLING:
+            r->value = "Installing";
+            r->help = "This takes a few seconds.";
+            break;
+        case UPDATE_INSTALLED:
+            r->value = "Restart to finish";
+            r->help = "Save, quit and start the game again to play the new version.";
+            break;
+        default:
+            r->value = "Failed. Open the page";
+            r->help = m->updateWhy;
+        }
         return;
     }
     if (row < count) {
@@ -634,7 +653,11 @@ static void confirm(Menu *m)
     if (m->row >= menuRowCount(m)) {
         act(m);
     } else if (m->page == MENU_GRAPHICS && m->updateTag[0] != 0 && m->row == count) {
-        m->want = MENU_WANT_UPDATE;
+        if (m->updateState == UPDATE_IDLE || m->updateState == UPDATE_FAILED) {
+            m->want = MENU_WANT_UPDATE;
+        } else if (m->updateState == UPDATE_INSTALLED) {
+            menuStatus(m, "Save, quit and start the game again to play the new version.");
+        }
     } else if (m->row < count) {
         step(m, 1, 1);
     } else if (m->page == MENU_CONTROLS) {

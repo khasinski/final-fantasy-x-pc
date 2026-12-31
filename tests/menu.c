@@ -1,6 +1,7 @@
 /* The Escape menu without a window: moving around, changing, binding, the settings file, and the places of the mouse.
  * test_menu FOLDER also writes a picture of each page. */
 #include "menu.h"
+#include "update_install.h"
 #include "ffx_debug_menus.h"
 #include "../port/graphics/gs.h"
 #include <SDL3/SDL.h>
@@ -219,7 +220,30 @@ static void binding(void)
     CHECK(menuRowCount(&m) == menuRows(MENU_GRAPHICS) + 1);
     menuSelect(&m, menuRows(MENU_GRAPHICS), 0);
     menuRow(&m, m.row, &r);
-    CHECK(!strcmp(r.label, "New version 0.3.3-alpha available") && r.kind == MENU_ROW_OPEN);
+    CHECK(!strcmp(r.label, "Update") && r.kind == MENU_ROW_OPEN);
+    CHECK(!strcmp(r.value, "Open the page of 0.3.3-alpha"));
+    m.updateCan = 1;
+    menuRow(&m, m.row, &r);
+    CHECK(!strcmp(r.value, "Install 0.3.3-alpha"));
+    menuInput(&m, MENU_CONFIRM);
+    CHECK(m.want == MENU_WANT_UPDATE);
+
+    /* While it works and afterwards another confirm does nothing; after a failure it opens the page. */
+    m.want = MENU_WANT_NOTHING;
+    m.updateState = UPDATE_DOWNLOADING;
+    m.updatePercent = 42;
+    menuRow(&m, m.row, &r);
+    CHECK(!strcmp(r.value, "Downloading 42%"));
+    menuInput(&m, MENU_CONFIRM);
+    m.updateState = UPDATE_INSTALLING;
+    menuInput(&m, MENU_CONFIRM);
+    m.updateState = UPDATE_INSTALLED;
+    menuInput(&m, MENU_CONFIRM);
+    CHECK(m.want == MENU_WANT_NOTHING && *m.status);
+    m.updateState = UPDATE_FAILED;
+    strcpy(m.updateWhy, "The download is damaged.");
+    menuRow(&m, m.row, &r);
+    CHECK(!strcmp(r.help, m.updateWhy));
     menuInput(&m, MENU_CONFIRM);
     CHECK(m.want == MENU_WANT_UPDATE);
 }

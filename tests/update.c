@@ -22,6 +22,9 @@ static int testVersions(void)
     CHECK(updateVersionHasNumber("v0.3.2-alpha"));
     CHECK(updateVersionHasNumber("0.3.1-alpha-18-ga093f83c-dirty"));
 
+    CHECK(updateVersionIsRelease("0.3.3-alpha") && updateVersionIsRelease("v1.0"));
+    CHECK(!updateVersionIsRelease("dev") && !updateVersionIsRelease("0.3.3-alpha-7-g6e6034b9") && !updateVersionIsRelease("0.3.3-alpha-dirty"));
+
     /* Numeric ordering */
     CHECK(updateVersionCompare("0.3.10", "0.3.9") > 0);
     CHECK(updateVersionCompare("0.3.9", "0.3.10") < 0);

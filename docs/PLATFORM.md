@@ -274,3 +274,16 @@ on these hosts.
 
 For Windows use a GNU-compatible Clang toolchain. The game uses 128-bit
 integers and GNU C extensions. Use 64-bit literals such as `1ULL` for wide masks, since Windows has 32-bit `long`.
+
+## Updates
+
+With "Check for updates" on, a game in a window asks GitHub once a day for the newest release. The last row of the Graphics page then
+installs it (`port/sdl/update_install.c`): it downloads the package of this system, compares its SHA-256 with `SHA256SUMS` of the release,
+unpacks it into `ffx-update` beside the game, and moves the new game and save editor to where the old ones lie. On macOS both must be signed
+by whoever signed the installed ones. The old version stays in `ffx-previous-version`; if anything fails, it goes back to its place.
+Saves and settings are not touched. The new version runs from the next start.
+
+The sums come from the same place as the package. They catch a damaged download, not a release that somebody else has published.
+
+Builds between two releases, a program outside the folders of a release, and an app that macOS runs from a temporary copy open the page of
+the release in the browser instead.
