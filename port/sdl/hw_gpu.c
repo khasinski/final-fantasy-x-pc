@@ -438,7 +438,7 @@ typedef struct HwDepth {
     u64 vramBytes;
     u32 lastUsedFrame;
     float clearDepth;
-    u8 valid, cleared;
+    u8 valid, cleared, drawn, fbw, zpsm;
 } HwDepth;
 
 typedef struct HwDepthTrack {
@@ -541,6 +541,7 @@ static int trackFill(HwDepthTrack *t, const FfxBlockWrite *write)
 static HwDrawCall *appendClear(u8 kind);
 
 static GsPages s_DrawnPages;
+static GsPages s_DrawnDepthPages;
 static GsPages s_CpuDirtyPages;
 static GsPages s_HighWrittenPages; /* bits 24..31 were written after the last draw with alpha: textures lie there, a readback must keep them */
 static u64 s_RtDrawnPageMask[GS_PAGES / 64]; /* bit (fbp/32) set immediately in hwDrawVertices for same-frame RTT */
@@ -1877,6 +1878,9 @@ static void hwRecord(SDL_GPUCommandBuffer *commands)
             }
             depth->cleared = 1;
             depth->clearDepth = 0.0f;
+            depth->fbw = (u8)curRt->fbw;
+            depth->zpsm = (u8)dc->zpsm;
+            depth->drawn = 1;
 
             pass = SDL_BeginGPURenderPass(commands, &colorTarget, 1, &depthTarget);
             s_HwStats.passes++;
@@ -2234,6 +2238,7 @@ static void hwOpenOnMain(void *arg)
     }
     ensureSamplers();
     memset(&s_DrawnPages, 0, sizeof(s_DrawnPages));
+    memset(&s_DrawnDepthPages, 0, sizeof(s_DrawnDepthPages));
     memset(&s_CpuDirtyPages, 0, sizeof(s_CpuDirtyPages));
     memset(&s_HighWrittenPages, 0, sizeof(s_HighWrittenPages));
     memset(s_RtDrawnPageMask, 0, sizeof(s_RtDrawnPageMask));
@@ -2292,6 +2297,13 @@ static void markDrawn(const GsState *s, const GsWindow *win)
 
     if (x1 > x0 && y1 > y0) {
         gsPagesOf(&framePages, s->fpsm, s->fbp, fbw, (u32)x0, (u32)y0, (u32)(x1 - x0), (u32)(y1 - y0));
+        if ((s->test & (1u << 16)) && (s->flags & GS_Z_WRITE)) {
+            GsPages zPages = { 0 };
+            gsPagesOf(&zPages, s->zpsm, s->zbp, fbw, (u32)x0, (u32)y0, (u32)(x1 - x0), (u32)(y1 - y0));
+            for (int i = 0; i < GS_PAGES / 64; i++) {
+                s_DrawnDepthPages.bits[i] |= zPages.bits[i];
+            }
+        }
     }
     for (int i = 0; i < GS_PAGES / 64; i++) {
         s_DrawnPages.bits[i] |= framePages.bits[i];
@@ -3142,6 +3154,7 @@ static void hwWritten(const FfxBlockWrite *blocks, u32 count)
         }
         s_CpuDirtyPages.bits[page / 64] |= bit;
         s_DrawnPages.bits[page / 64] &= ~bit;
+        s_DrawnDepthPages.bits[page / 64] &= ~bit;
         s_RtDrawnPageMask[page / 64] &= ~bit;
         s_PageOwner[page] = -1;
         for (int r = 0; r < MAX_RTS; r++) {
@@ -3217,6 +3230,7 @@ static void hwImagePages(u32 first, u32 count)
         s_PageGen[page] = s_GsWriteGen;
         s_CpuDirtyPages.bits[page / 64] |= bit;
         s_DrawnPages.bits[page / 64] &= ~bit;
+        s_DrawnDepthPages.bits[page / 64] &= ~bit;
         s_RtDrawnPageMask[page / 64] &= ~bit;
         s_PageOwner[page] = -1;
     }
@@ -3406,6 +3420,84 @@ static void hwReclaimIdle(SDL_GPUDevice *dev, u32 rtAge, u32 depthAge, u64 texBu
     }
 }
 
+static void hwReadDepthPages(SDL_GPUDevice *dev, int idx, const GsPages *dPages)
+{
+    HwDepth *d = &s_Depths[idx];
+    u32 w = d->lw, h = d->lh, fbw = d->fbw;
+    u32 sc = (u32)(d->scale > 0 ? d->scale : 1);
+    if (!d->tex || !w || !h || !fbw) {
+        return;
+    }
+    u32 psm = d->zpsm;
+    u32 pageH = (psm & 7) == 2 ? 64u : 32u;
+    u32 yMin = h, yMax = 0;
+    for (u32 py = 0; py * pageH < h; py++) {
+        u32 rowBase = d->zbp / 32u + py * fbw;
+        for (u32 px = 0; px < fbw && px * 64u < w; px++) {
+            u32 page = (rowBase + px) % GS_PAGES;
+            if ((dPages->bits[page / 64] >> (page % 64)) & 1ull) {
+                u32 ry0 = py * pageH;
+                u32 ry1 = ry0 + pageH;
+                if (ry1 > h) ry1 = h;
+                if (ry0 < yMin) yMin = ry0;
+                if (ry1 > yMax) yMax = ry1;
+            }
+        }
+    }
+    if (yMin >= yMax) {
+        return;
+    }
+    u32 dlW = w * sc;
+    u32 dlY = yMin * sc;
+    u32 dlH = (yMax - yMin) * sc;
+    u32 size = dlW * dlH * 4u;
+    if (size > s_ReadRoom) {
+        if (s_ReadTb) SDL_ReleaseGPUTransferBuffer(dev, s_ReadTb);
+        SDL_GPUTransferBufferCreateInfo ti = { .usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, .size = size };
+        s_ReadTb = SDL_CreateGPUTransferBuffer(dev, &ti);
+        s_ReadRoom = s_ReadTb ? size : 0;
+    }
+    if (!s_ReadTb) {
+        return;
+    }
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(dev);
+    if (!cmd) {
+        return;
+    }
+    SDL_GPUTextureRegion from = { .texture = d->tex, .x = 0, .y = dlY, .w = dlW, .h = dlH, .d = 1 };
+    SDL_GPUTextureTransferInfo to = { .transfer_buffer = s_ReadTb, .offset = 0 };
+    SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cmd);
+    SDL_DownloadFromGPUTexture(cp, &from, &to);
+    SDL_EndGPUCopyPass(cp);
+    hwSendCommands(cmd, 1);
+
+    double zMax = psm == PSMZ32 ? 4294967295.0 : psm == PSMZ24 ? 16777215.0 : 65535.0;
+    u32 half = sc / 2u;
+    const float *zbuf = (const float *)SDL_MapGPUTransferBuffer(dev, s_ReadTb, false);
+    if (zbuf) {
+        for (u32 y = yMin; y < yMax; y++) {
+            const float *row = zbuf + (size_t)((y - yMin) * sc + half) * dlW;
+            u32 rowBase = d->zbp / 32u + (y / pageH) * fbw;
+            for (u32 x = 0; x < w && x < fbw * 64u; x++) {
+                u32 page = (rowBase + x / 64u) % GS_PAGES;
+                if (!((dPages->bits[page / 64] >> (page % 64)) & 1ull)) {
+                    x |= 63u;
+                    continue;
+                }
+                float fz = row[x * sc + half];
+                if (fz < 0.0f) fz = 0.0f;
+                if (fz > 1.0f) fz = 1.0f;
+                u32 zv = (u32)(fz * zMax + 0.5);
+                gsWritePixel(psm, d->zbp, fbw, x, y, zv);
+            }
+        }
+        SDL_UnmapGPUTransferBuffer(dev, s_ReadTb);
+    }
+    for (int word = 0; word < GS_PAGES / 64; word++) {
+        s_DrawnDepthPages.bits[word] &= ~dPages->bits[word];
+    }
+}
+
 static void hwReadOnMain(void *arg)
 {
     const u64 *pages = (const u64 *)arg;
@@ -3414,7 +3506,7 @@ static void hwReadOnMain(void *arg)
     if (!s_HwOpen || !dev) {
         return;
     }
-    /* First flush any queued GPU work so RTs contain the latest rendered scene. */
+    /* First flush any queued GPU work so RTs and depth buffers contain the latest rendered scene. */
     if (s_DrawCount || s_PendingTexCount || s_PendingStaticCount) {
         SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(dev);
         hwRecord(cmd);
@@ -3441,6 +3533,26 @@ static void hwReadOnMain(void *arg)
         }
         hwReadRtPages(dev, i, &rtPages, 0);
     }
+    for (int i = 0; i < MAX_DEPTHS; i++) {
+        HwDepth *d = &s_Depths[i];
+        if (!d->valid || !d->drawn || !d->tex || !d->lw || !d->lh || !d->fbw) {
+            continue;
+        }
+        GsPages allPages = { 0 }, dPages = { 0 };
+        gsSurfacePages(&allPages, d->zpsm, d->zbp, d->fbw, d->lh);
+        int hit = 0;
+        for (int w = 0; w < GS_PAGES / 64; w++) {
+            u64 m = allPages.bits[w] & pages[w] & s_DrawnDepthPages.bits[w];
+            if (m) {
+                dPages.bits[w] = m;
+                hit = 1;
+            }
+        }
+        if (!hit) {
+            continue;
+        }
+        hwReadDepthPages(dev, i, &dPages);
+    }
 }
 
 static void hwRead(const u64 *pages)
@@ -3451,7 +3563,7 @@ static void hwRead(const u64 *pages)
     }
     int need = 0;
     for (int w = 0; w < 8; w++) {
-        if (s_DrawnPages.bits[w] & pages[w]) {
+        if ((s_DrawnPages.bits[w] | s_DrawnDepthPages.bits[w]) & pages[w]) {
             need = 1;
             break;
         }
