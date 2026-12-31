@@ -371,10 +371,16 @@ def test_quickload_during_event_effect(ffx, disc, tmp):
         time.sleep(0.01)
     assert st.get("event_id") == 70, f"did not reach event 70 (got {st})"
     rpc(s, {"cmd": "quicksave"})
-    time.sleep(0.05)
-    for _ in range(5):
-        rpc(s, {"cmd": "quickload"})
-        time.sleep(0.05)
+    # The effect comes and goes at its own time: ask for it instead of waiting for a fixed time.
+    tries = 0
+    end = time.monotonic() + 20
+    while tries < 5 and time.monotonic() < end:
+        st = rpc(s, {"cmd": "status"})
+        assert st, "the game stopped after a quick load during an event effect"
+        if st["event_effect"]:
+            rpc(s, {"cmd": "quickload"})
+            tries += 1
+    assert tries == 5, "the effect of event 70 was not seen"
     assert rpc(s, {"cmd": "status"}), "the game stopped after a quick load during an event effect"
     rpc(s, {"cmd": "stop_game"})
     s.close()

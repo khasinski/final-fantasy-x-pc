@@ -604,6 +604,7 @@ static void cmd_status(long id)
     StrBuf sb;
     sb_init(&sb, 1024);
     start_reply(&sb, id, 1);
+    sb_appendf(&sb, ",\"event_effect\":%d", (int)MsEventEffectGetStat());
     sb_appendf(&sb,
                ",\"vsync\":%u,\"frame\":%u,\"event_id\":%d,\"map_id\":%d,"
                "\"story_progress\":%d,\"battle_status\":%d,\"movie_mode\":%d,\"menu_mode\":%d,"
