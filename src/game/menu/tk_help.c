@@ -10,6 +10,7 @@
 #include "ffx/status_history.h"
 #include "ffx/particle_tables.h"
 #include "ffx/tk_sprite.h"
+#include "ffx/host_hooks.h"
 
 #if defined(FFX_TARGET_SEP28) || defined(FFX_TARGET_EUDEMO) || defined(FFX_TARGET_EUBETA)
 #include "ffx/op_pad.h"
@@ -62,6 +63,9 @@ void TkMenuCtrlHelp(Task *task)
 }
 
 void TkMenuHelpDrawExt(void) {
+#ifndef __mips__
+    ffxWideForce43();
+#endif
     TkVU1SyncPath();
     TOMenuOpenPktBuffTmp();
     TODrawScissorXYWH(0, 0, 0x1FF, 0x19F);

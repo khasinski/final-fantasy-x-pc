@@ -1508,7 +1508,9 @@ void TkMenuMainLoop(int mode)
 #ifdef TK_MENU_TRACE
     printf(g_TkTraceBrushDone);
 #endif
-    if (openMode != TK_MENU_MODE_BTL_END) {
+    if (openMode == TK_MENU_MODE_HELP) {
+        ffxWideForce43();
+    } else if (openMode != TK_MENU_MODE_BTL_END) {
         /* Keep widescreen active across the first swap into the menu loop so the
          * frozen widescreen scene does not flash to 4:3 when opening the menu. */
         ffxWidePart(FFX_WIDE_SCENE);
