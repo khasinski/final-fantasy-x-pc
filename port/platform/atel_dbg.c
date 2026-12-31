@@ -92,8 +92,19 @@ enum {
 typedef enum {
     BP_NONE = 0,
     BP_PC = 1,
-    BP_NATIVE = 2
+    BP_NATIVE = 2,
+    BP_VSYNC = 3
 } BpKind;
+
+static const char *bp_kind_name(BpKind kind)
+{
+    switch (kind) {
+    case BP_PC: return "pc";
+    case BP_NATIVE: return "native";
+    case BP_VSYNC: return "vsync";
+    default: return "none";
+    }
+}
 
 typedef struct {
     int id;
@@ -942,8 +953,10 @@ static void cmd_bp_add(long id, const char *kindStr, u32 value, int worker, int 
         kind = BP_PC;
     } else if (!strcmp(kindStr, "native") || !strcmp(kindStr, "call") || !strcmp(kindStr, "func")) {
         kind = BP_NATIVE;
+    } else if (!strcmp(kindStr, "vsync")) {
+        kind = BP_VSYNC;
     } else {
-        send_error(id, "breakpoint kind must be 'pc' or 'native'");
+        send_error(id, "breakpoint kind must be 'pc', 'native', or 'vsync'");
         return;
     }
 
@@ -975,7 +988,7 @@ static void cmd_bp_add(long id, const char *kindStr, u32 value, int worker, int 
     sb_appendf(&sb,
                ",\"bp\":{\"id\":%d,\"kind\":\"%s\",\"value\":%u,\"worker\":%d,"
                "\"ctrl\":%d,\"event\":%d,\"enabled\":true,\"hits\":0}}",
-               bp->id, kind == BP_PC ? "pc" : "native", bp->value, bp->worker, bp->ctrl, bp->eventId);
+               bp->id, bp_kind_name(kind), bp->value, bp->worker, bp->ctrl, bp->eventId);
     send_line(sb.data);
     sb_free(&sb);
 }
@@ -1016,7 +1029,7 @@ static void cmd_bp_list(long id)
         sb_appendf(&sb,
                    "%s{\"id\":%d,\"kind\":\"%s\",\"value\":%u,\"worker\":%d,"
                    "\"ctrl\":%d,\"event\":%d,\"enabled\":%s,\"hits\":%u}",
-                   first ? "" : ",", bp->id, bp->kind == BP_PC ? "pc" : "native",
+                   first ? "" : ",", bp->id, bp_kind_name(bp->kind),
                    bp->value, bp->worker, bp->ctrl, bp->eventId,
                    bp->enabled ? "true" : "false", bp->hits);
         first = 0;
@@ -1917,6 +1930,21 @@ void ffxAtelDbgVsync(void)
         if (check_watchpoints()) {
             return;
         }
+    }
+
+    for (int i = 0; i < DBG_MAX_BPS; i++) {
+        DbgBreakpoint *bp = &s_bps[i];
+        if (!bp->enabled || bp->kind != BP_VSYNC || bp->value != ffxVsyncCount) {
+            continue;
+        }
+        bp->hits++;
+        s_curCtrl = -1;
+        s_curWorker = -1;
+        s_curPc = -1;
+        s_curOp = -1;
+        s_curArg = -1;
+        enter_pause_loop("breakpoint", bp->id);
+        return;
     }
 
     if (s_stepFrames > 0) {

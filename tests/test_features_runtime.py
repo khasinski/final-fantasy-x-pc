@@ -23,13 +23,21 @@ def find_disc():
 
 def rpc(sock, obj):
     sock.sendall((json.dumps(obj) + "\n").encode())
-    buf = b""
-    while b"\n" not in buf:
-        chunk = sock.recv(65536)
-        if not chunk:
-            return {}
-        buf += chunk
-    return json.loads(buf.split(b"\n", 1)[0])
+    while True:
+        buf = bytearray()
+        while True:
+            ch = sock.recv(1)
+            if not ch:
+                return {}
+            if ch == b"\n":
+                break
+            buf += ch
+        if not buf:
+            continue
+        msg = json.loads(buf.decode())
+        if "event" in msg and "ok" not in msg:
+            continue
+        return msg
 
 
 def test_boot_preserves_autosave(ffx, disc, tmp):
@@ -230,7 +238,7 @@ def test_cutscene_skip_closes_subtitles(ffx, disc, tmp):
     pad = tmp / "besaid_skip.pad"
     pad.write_text(
         "1400 4 START\n1570 4 DOWN\n1610 4 CROSS EVERY=60 UNTIL=2020\n"
-        "2250 30 START SELECT\n"
+        "2400 30 START SELECT\n"
     )
     port = 19967
     p = subprocess.Popen([
@@ -239,20 +247,27 @@ def test_cutscene_skip_closes_subtitles(ffx, disc, tmp):
         "--pad", str(pad), "--atel-debug", "--atel-debug-port", str(port), "--hang", "30"
     ], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     s = connect_dbg(port)
-    for _ in range(200):
+    # Pause deterministically at vsync 2200 (after event 70 has loaded, before START+SELECT at 2400).
+    res = rpc(s, {"cmd": "bp_add", "kind": "vsync", "value": 2200})
+    assert res.get("ok"), f"bp_add vsync 2200 failed: {res}"
+    for _ in range(600):
         st = rpc(s, {"cmd": "status"})
-        if st.get("event_id") == 70:
+        if st.get("paused") and st.get("vsync") == 2200:
             break
-        time.sleep(0.05)
-    assert st.get("event_id") == 70, f"did not reach event 70 (got {st})"
+        time.sleep(0.01)
+    assert st.get("paused") and st.get("event_id") == 70, f"did not pause in event 70 at vsync 2200 (got {st})"
     rpc(s, {"cmd": "setvar", "bank": "save", "index": 0, "width": 2, "value": 120})
     rpc(s, {"cmd": "jump", "event_id": 70})
-    for _ in range(300):
+    rpc(s, {"cmd": "bp_del", "id": "all"})
+    res = rpc(s, {"cmd": "bp_add", "kind": "vsync", "value": 5800})
+    assert res.get("ok"), f"bp_add vsync 5800 failed: {res}"
+    rpc(s, {"cmd": "continue"})
+    for _ in range(1000):
         st = rpc(s, {"cmd": "status"})
-        if st.get("vsync", 0) >= 5600:
+        if st.get("paused") and st.get("vsync") == 5800:
             break
-        time.sleep(0.05)
-    assert st.get("vsync", 0) >= 5600, f"Besaid skip did not reach vsync 5600 (got {st})"
+        time.sleep(0.01)
+    assert st.get("paused") and st.get("vsync") == 5800, f"Besaid skip did not pause at vsync 5800 (got {st})"
     open_wins = st.get("open_message_windows", -1)
     blur = st.get("blur", -1)
     filter_mask = st.get("filter_mask", -1)
