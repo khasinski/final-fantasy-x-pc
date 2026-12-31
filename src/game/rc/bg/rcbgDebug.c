@@ -529,11 +529,22 @@ static int rcbgOverlayShape(const RcbgLayer *v, const RcbgLayerRect *rect)
     if (rect->x > 8.0f || rect->x + rect->width < 504.0f || rect->height < 400.0f) {
         return RCBG_WIDE_KEEP;
     }
-    px = v->anim.img ? v->anim.img->buf : 0;
-    pal = v->palette.img ? (const u32 *)v->palette.img->buf : 0;
+    px = 0;
+    pal = 0;
     w = v->width;
     h = v->height;
-    if (!px || !pal || w < 16 || h < 16) {
+    if (w < 16 || h < 16) {
+        return RCBG_WIDE_KEEP;
+    }
+    if (v->anim.img && v->anim.img->buf && v->anim.img->stride >= 16 + w * h) {
+        int fn = v->anim.img->pendingFrame >= 0 ? v->anim.img->pendingFrame : 0;
+        px = (const u8 *)rcbgTrxGetEntry(v->anim.img, fn) + 16;
+    }
+    if (v->palette.img && v->palette.img->buf && v->palette.img->stride >= 16 + 1024) {
+        int fn = v->palette.img->pendingFrame >= 0 ? v->palette.img->pendingFrame : 0;
+        pal = (const u32 *)((const u8 *)rcbgTrxGetEntry(v->palette.img, fn) + 16);
+    }
+    if (!px || !pal) {
         return RCBG_WIDE_KEEP;
     }
     refL = rcbgSampleTexel(px, pal, w, h, 2, h / 2);
@@ -1409,8 +1420,8 @@ R2Qw *rcbgLayerPackQuad(R2Qw *q, RcbgLayerRect *rect, float *zp, float ang, floa
 
     if (s_RcbgWideMode == RCBG_WIDE_MASK_SIDES && wide < 1.0f) {
         /* Pad left and right outside the 4:3 aperture mask with its exact border texel column */
-        float lx0 = -256.0f, lx1 = x0 * wide + 0.5f;
-        float rx0 = x1 * wide - 0.5f, rx1 = 256.0f;
+        float lx0 = -257.0f, lx1 = x0 * wide + 0.5f;
+        float rx0 = x1 * wide - 0.5f, rx1 = 257.0f;
         float sides[2][3] = { { lx0, lx1, u0 + 1.0f }, { rx0, rx1, u1 - 2.0f } };
         int si;
         for (si = 0; si < 2; si++) {

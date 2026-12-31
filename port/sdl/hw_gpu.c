@@ -805,6 +805,9 @@ enum {
     HW_BLEND_DST_INV_DST,        /* Cd*(1-Ad) */
     HW_BLEND_DST_INV_FIX,        /* Cd*(1-FIX) */
     HW_BLEND_BRIGHTEN_SRC,       /* (Cd-Cs)*As + Cd => Cd*(1 + As - Cs*As) */
+    HW_BLEND_REV_SUB_SRC,        /* (Cd-Cs)*As */
+    HW_BLEND_REV_SUB_DST,        /* (Cd-Cs)*Ad */
+    HW_BLEND_REV_SUB_FIX,        /* (Cd-Cs)*FIX */
 };
 
 static u32 classifyBlend(u32 alpha, u32 *alphaMode)
@@ -858,6 +861,10 @@ static u32 classifyBlend(u32 alpha, u32 *alphaMode)
     /* Cd * C */
     if (a == 1u && b == 2u && d == 2u) {
         return c == 0u ? HW_BLEND_DST_MUL_SRC : HW_BLEND_DST_MUL_FIX;
+    }
+    /* (Cd - Cs) * C (e.g. PS2 alpha 0xA1: (Cd - Cs) * FIX) */
+    if (a == 1u && b == 0u && d == 2u) {
+        return c == 0u ? HW_BLEND_REV_SUB_SRC : c == 1u ? HW_BLEND_REV_SUB_DST : HW_BLEND_REV_SUB_FIX;
     }
     /* Fallback: standard alpha blend */
     return c == 0u ? HW_BLEND_SRC_ALPHA : c == 1u ? HW_BLEND_DST_ALPHA : HW_BLEND_FIX_ALPHA;
@@ -962,6 +969,21 @@ static void fillBlendState(SDL_GPUColorTargetBlendState *bs, u32 mode)
     case HW_BLEND_BRIGHTEN_SRC:
         bs->src_color_blendfactor = SDL_GPU_BLENDFACTOR_DST_COLOR;
         bs->dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+        break;
+    case HW_BLEND_REV_SUB_SRC:
+        bs->color_blend_op = SDL_GPU_BLENDOP_REVERSE_SUBTRACT;
+        bs->src_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA;
+        bs->dst_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA;
+        break;
+    case HW_BLEND_REV_SUB_DST:
+        bs->color_blend_op = SDL_GPU_BLENDOP_REVERSE_SUBTRACT;
+        bs->src_color_blendfactor = SDL_GPU_BLENDFACTOR_DST_ALPHA;
+        bs->dst_color_blendfactor = SDL_GPU_BLENDFACTOR_DST_ALPHA;
+        break;
+    case HW_BLEND_REV_SUB_FIX:
+        bs->color_blend_op = SDL_GPU_BLENDOP_REVERSE_SUBTRACT;
+        bs->src_color_blendfactor = SDL_GPU_BLENDFACTOR_CONSTANT_COLOR;
+        bs->dst_color_blendfactor = SDL_GPU_BLENDFACTOR_CONSTANT_COLOR;
         break;
     default:
         bs->enable_blend = false;
