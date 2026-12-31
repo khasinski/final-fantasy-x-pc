@@ -5,6 +5,7 @@
  * alpha blending, hardware bilinear + anisotropic texture samplers, and direct SDL_GPUTexture
  * render targets, feeding directly into the shared post-processing and presentation pipeline. */
 #include "sdl.h"
+#include "ffx_features.h"
 #include "../graphics/gs.h"
 #include "../graphics/texture.h"
 #include "../graphics/shaders/generated/hw_vert.hlsl.h"
@@ -426,6 +427,11 @@ static u64 s_FeedbackBytes, s_DisplayBytes, s_BgBytes, s_ReadBytes, s_VertBufByt
 static u32 s_FeedbackLastFrame, s_LastDisplayFbp = ~0u;
 static volatile int s_NeedReclaim;
 static SDL_GPUTexture *s_BgTex, *s_ReadTex;
+static SDL_GPUTexture *s_PauseSnapTex;
+static u32 s_PauseSnapW, s_PauseSnapH;
+static int s_PauseSnapScale;
+static u64 s_PauseSnapBytes;
+static volatile int s_PauseSnapValid;
 static u32 s_BgW, s_BgH, s_ReadW, s_ReadH;
 static SDL_GPUTransferBuffer *s_BgTb, *s_ReadTb;
 static u32 s_BgTbSize, s_ReadRoom;
@@ -1701,7 +1707,13 @@ static void hwRecord(SDL_GPUCommandBuffer *commands)
         SDL_GPUTexture *tex = s_WhiteTex;
         float texW = dc->texW, texH = dc->texH;
         if (dc->gsFlags & GS_TEXTURE) {
-            if (dc->texIsRt) {
+            if (dc->texIsRt == 2) {
+                if (s_PauseSnapTex && s_PauseSnapScale == gsScale) {
+                    tex = s_PauseSnapTex;
+                    texW = (float)s_PauseSnapW;
+                    texH = (float)s_PauseSnapH;
+                }
+            } else if (dc->texIsRt) {
                 if (needFeedbackCopy && s_FeedbackScratch) {
                     tex = s_FeedbackScratch;
                     texW = (float)curRt->lw;
@@ -2050,7 +2062,13 @@ static void hwDrawVertices(const GsState *s, u32 stateGen, const u32 *palette, u
         HwVertex a, b;
         MAKE_V(a, v[0], v[1]);
         MAKE_V(b, v[1], v[1]);
-        if (fixedUv && gsScale > 1 && (s->wms != 2 || s->wmt != 2)) {
+        if (ffxPauseSnapStrip >= 0 && ffxPauseSnapStrip < 13 &&
+            s_PauseSnapValid && s_PauseSnapScale == gsScale && gsScale > 1 && (s->flags & GS_TEXTURE)) {
+            a.u = 0.0f;
+            b.u = 512.0f;
+            a.v = (float)(ffxPauseSnapStrip * 32);
+            b.v = (float)((ffxPauseSnapStrip + 1) * 32);
+        } else if (fixedUv && gsScale > 1 && (s->wms != 2 || s->wmt != 2)) {
             int uf0 = v[0].u & 15, uf1 = v[1].u & 15, vf0 = v[0].v & 15, vf1 = v[1].v & 15;
             if (b.u - a.u >= 2.0f) {
                 if (uf0 == 0) a.u += 0.5f;
@@ -2159,8 +2177,16 @@ static void hwDrawVertices(const GsState *s, u32 stateGen, const u32 *palette, u
     u32 texSlot = ~0u;
 
     if (s->flags & GS_TEXTURE) {
+        int usePauseSnap = (kind == GS_SPRITE && ffxPauseSnapStrip >= 0 && ffxPauseSnapStrip < 13 &&
+                            s_PauseSnapValid && s_PauseSnapScale == gsScale && gsScale > 1);
         /* A color render target is never an indexed texture (PSMT8H/4HL/4HH share upper byte of 24-bit FBs). */
         int rtDrawn = 0;
+        if (usePauseSnap) {
+            texIsRt = 2;
+            texW = (float)s_PauseSnapW;
+            texH = (float)s_PauseSnapH;
+            fragFlagsZ = (fragFlagsZ & ~15u) | 1u | (1u << 2) | 16u;
+        } else {
         if (!(s->flags & GS_INDEXED)) {
             u32 tp = s->tbp0 / 32u;
             if ((s->tbp0 % 32u == 0) && tp < GS_PAGES && ((s_RtDrawnPageMask[tp / 64] >> (tp % 64)) & 1ull)) {
@@ -2248,10 +2274,11 @@ static void hwDrawVertices(const GsState *s, u32 stateGen, const u32 *palette, u
                 }
             }
         }
+        }
     }
 
     extern volatile int ffxPauseSpriteDraw;
-    int pauseFilter = (ffxPauseSpriteDraw && gsScale > 1);
+    int pauseFilter = ((ffxPauseSpriteDraw || texIsRt == 2) && gsScale > 1);
     int magLin = ((s->flags & GS_MAG_LINEAR) != 0) || pauseFilter;
     int minLin = (s->mmin >= 1) || pauseFilter;
     /* Only enable mipmaps + anisotropy on 3D full-texture draws (never on 2D GS_FIXED_UV fonts/UI
@@ -2752,6 +2779,15 @@ static void hwReclaimIdle(SDL_GPUDevice *dev, u32 rtAge, u32 depthAge, u64 texBu
             s_VramBufBytes -= s_ReadBytes;
             s_ReadBytes = 0;
         }
+        if (s_PauseSnapTex) {
+            SDL_ReleaseGPUTexture(dev, s_PauseSnapTex);
+            s_PauseSnapTex = NULL;
+            s_PauseSnapW = s_PauseSnapH = 0;
+            s_PauseSnapScale = 0;
+            s_PauseSnapValid = 0;
+            s_VramBufBytes -= s_PauseSnapBytes;
+            s_PauseSnapBytes = 0;
+        }
     }
     if (s_VramTexBytes > texBudget) {
         evictTexToBudget(dev, texBudget * 3 / 4, rtAge == 0 ? 0u : 2u);
@@ -2812,6 +2848,97 @@ static void hwRead(const u64 *pages)
         return;
     }
     sdlCall(hwReadOnMain, (void *)pages);
+}
+
+static void hwReleasePauseScreenOnMain(void *arg)
+{
+    SDL_GPUDevice *dev = sdlDevice();
+
+    (void)arg;
+    s_PauseSnapValid = 0;
+    if (s_PauseSnapTex && dev) {
+        SDL_ReleaseGPUTexture(dev, s_PauseSnapTex);
+        s_PauseSnapTex = NULL;
+        s_PauseSnapW = s_PauseSnapH = 0;
+        s_PauseSnapScale = 0;
+        s_VramBufBytes -= s_PauseSnapBytes;
+        s_PauseSnapBytes = 0;
+    }
+}
+
+static void hwCapturePauseScreenOnMain(void *arg)
+{
+    unsigned int fbpPages = *(const unsigned int *)arg;
+    SDL_GPUDevice *dev = sdlDevice();
+
+    s_PauseSnapValid = 0;
+    if (!s_HwOpen || !dev || gsScale <= 1 || fbpPages >= GS_PAGES) {
+        return;
+    }
+    if (s_DrawCount || s_PendingTexCount || s_PendingStaticCount) {
+        SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(dev);
+        hwRecord(cmd);
+        hwSendCommands(cmd, 1);
+    }
+    s16 ownerIdx = s_PageOwner[fbpPages];
+    HwRT *srcRt = (ownerIdx >= 0 && ownerIdx < MAX_RTS) ? &s_RTs[ownerIdx] : NULL;
+    if (!srcRt || !srcRt->valid || !srcRt->drawn || !srcRt->tex ||
+        srcRt->fbp != fbpPages * 32u || srcRt->scale != gsScale ||
+        srcRt->lw < 512u || srcRt->lh < 416u) {
+        return;
+    }
+    u32 pw = 512u * (u32)gsScale;
+    u32 ph = 416u * (u32)gsScale;
+    if (!s_PauseSnapTex || s_PauseSnapScale != gsScale) {
+        if (s_PauseSnapTex) {
+            SDL_ReleaseGPUTexture(dev, s_PauseSnapTex);
+            s_PauseSnapTex = NULL;
+            s_VramBufBytes -= s_PauseSnapBytes;
+            s_PauseSnapBytes = 0;
+        }
+        SDL_GPUTextureCreateInfo ti = {
+            .type = SDL_GPU_TEXTURETYPE_2D,
+            .format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+            .usage = SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET,
+            .width = pw, .height = ph, .layer_count_or_depth = 1, .num_levels = 1,
+        };
+        s_PauseSnapTex = createGpuTexChecked(dev, &ti, 0, pw, ph);
+        if (!s_PauseSnapTex) {
+            s_PauseSnapW = s_PauseSnapH = 0;
+            s_PauseSnapScale = 0;
+            return;
+        }
+        s_PauseSnapBytes = (u64)pw * (u64)ph * 4ull;
+        s_VramBufBytes += s_PauseSnapBytes;
+        vramTrackPeak();
+    }
+    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(dev);
+    SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cmd);
+    SDL_GPUTextureLocation srcLoc = { .texture = srcRt->tex, .x = 0, .y = 0 };
+    SDL_GPUTextureLocation dstLoc = { .texture = s_PauseSnapTex, .x = 0, .y = 0 };
+    SDL_CopyGPUTextureToTexture(cp, &srcLoc, &dstLoc, pw, ph, 1, false);
+    SDL_EndGPUCopyPass(cp);
+    hwSendCommands(cmd, 0);
+    s_PauseSnapW = 512u;
+    s_PauseSnapH = 416u;
+    s_PauseSnapScale = gsScale;
+    s_PauseSnapValid = 1;
+}
+
+void ffxHwCapturePauseScreen(unsigned int fbpPages)
+{
+    if (!s_HwOpen || gsScale <= 1) {
+        return;
+    }
+    sdlCall(hwCapturePauseScreenOnMain, &fbpPages);
+}
+
+void ffxHwReleasePauseScreen(void)
+{
+    if (!s_PauseSnapValid && !s_PauseSnapTex) {
+        return;
+    }
+    sdlCall(hwReleasePauseScreenOnMain, NULL);
 }
 
 SDL_GPUTexture *hwGpuDisplay(SDL_GPUCommandBuffer *commands, const FfxDisplayState *display, int *width, int *height)

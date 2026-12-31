@@ -18,6 +18,7 @@ unsigned int ffxCliFeatureMask;
 
 volatile int ffxCutsceneSkipActive;
 volatile int ffxPauseSpriteDraw;
+volatile int ffxPauseSnapStrip = -1;
 volatile int ffxInThunderPlains;
 volatile int ffxLightningTotal;
 volatile int ffxLightningStreak;

@@ -4,6 +4,9 @@
  * battle result, it saves the VRAM first and restores the picture at the end. The file also holds the pause screen,
  * the first read of the menu files, the help bar, the player and aeon lists and access to the save data. */
 #include "common.h"
+#ifndef __mips__
+#include "ffx_features.h"
+#endif
 #include "ffx/host_hooks.h"
 #include "ffx/gs_psm.h"
 #include "ffx/gs_image.h"
@@ -1330,6 +1333,9 @@ void MenuMain_SaveFrameBuffer(void)
     disp += g_TkMenuMainDBuffIndex;
     /* DISPFB stores the base in pages of 2048 words. */
     src = disp->dispfb.words[0] & 0x1FF;
+#ifndef __mips__
+    ffxHwCapturePauseScreen((unsigned int)src);
+#endif
     src <<= 11;
     for (i = 0; i < SCREEN_BLOCKS; i++) {
         MenuMain_StoreFrameBlock(dst, src, FRAME_BLOCK_BYTES);
@@ -1360,9 +1366,15 @@ void TkMn2DrawScreenStrips(int alpha, int gray, int pos, int unused)
         sceGsExecLoadImage(&g_TkMenuLoadImage, src);
         sceGsSyncPath(0, 0);
         src += FRAME_BLOCK_BYTES;
+#ifndef __mips__
+        ffxPauseSnapStrip = i;
+#endif
         TkMn2DrawScreenStrip(pos, stripY, alpha, gray);
         stripY += BLOCK_LINES * 16; /* GS coordinates count sixteenths of a pixel. */
         TkMn2DrawKickSyncPacket();
+#ifndef __mips__
+        ffxPauseSnapStrip = -1;
+#endif
     }
     sceGsSyncPath(0, 0);
 }
@@ -1606,6 +1618,9 @@ void TkMenuMainLoop(int mode)
     TkMenuDrawKick();
     sceGsSyncPath(0, 0);
     TkSyncV(0);
+#ifndef __mips__
+    ffxHwReleasePauseScreen();
+#endif
 }
 
 void TkMenuRefreshPartyList(void) {
@@ -1749,6 +1764,9 @@ void TkMenuPause(int showMessage)
         TkSyncV(0);
         TkSetVibrateOff(0);
     }
+#ifndef __mips__
+    ffxHwReleasePauseScreen();
+#endif
     AtelSetCurrentCtrl(prev);
 #ifdef TK_MENU_TRACE
     printf(g_TkTracePauseTerm);

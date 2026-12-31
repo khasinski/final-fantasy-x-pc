@@ -81,6 +81,10 @@ extern char ffxHudToastText[64];            /* temporary HUD status message (e.g
 extern volatile int ffxFreeCamOn;           /* 1 while free-flight camera is active (F8 toggle) */
 extern volatile int ffxPerfmonOn;           /* 1 while live performance telemetry HUD is active (F4 toggle) */
 extern volatile int ffxPauseSpriteDraw;     /* 1 while TkMenuPause kicks the PAUSE sprite (0x1FD) */
+extern volatile int ffxPauseSnapStrip;      /* 0..12 while TkMn2DrawScreenStrips kicks strip i, -1 otherwise */
+
+void ffxHwCapturePauseScreen(unsigned int fbpPages);
+void ffxHwReleasePauseScreen(void);
 
 void ffxFeaturesSetBugfixes(int on);
 int ffxFeaturesParseEncounters(const char *text);
