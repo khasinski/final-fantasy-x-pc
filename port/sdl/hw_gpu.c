@@ -72,6 +72,23 @@ static HwVertex *s_Verts;
 static u32 s_VertCount, s_VertRoom;
 static HwDrawCall *s_Draws;
 static u32 s_DrawCount, s_DrawRoom;
+static u32 s_FbTiles[32]; /* 32x32 grid of 16x16px tiles written by current isFeedback draw */
+
+static int fbTileMask(float lo, float hi, int maxT, u32 *maskOut, int *t0Out, int *t1Out)
+{
+    int a = (int)floorf(lo) >> 4;
+    int b = (int)floorf(hi) >> 4;
+    if (b < 0 || a > maxT) {
+        return 0;
+    }
+    if (a < 0) a = 0;
+    if (b > maxT) b = maxT;
+    u32 m = (b - a >= 31) ? 0xFFFFFFFFu : (((1u << (b - a + 1)) - 1u) << a);
+    *maskOut = m;
+    *t0Out = a;
+    *t1Out = b;
+    return 1;
+}
 static HwUniform3d *s_Uniforms3d;
 static u32 s_Uniform3dCount, s_Uniform3dRoom;
 
@@ -2440,6 +2457,60 @@ static void hwDrawVertices(const GsState *s, u32 stateGen, const u32 *palette, u
     static u32 s_LastHashPalKey;
     static u64 s_LastHashPalVal;
     u8 isFeedback = (s->flags & GS_FEEDBACK) != 0;
+    int fbCanCoalesce = 0;
+    u32 fbDstMask = 0;
+    int fbDy0 = 0, fbDy1 = -1;
+    if (isFeedback && kind == GS_TRIANGLE) {
+        float area = (out[1].x - out[0].x) * (out[2].y - out[0].y) -
+                     (out[1].y - out[0].y) * (out[2].x - out[0].x);
+        if (fabsf(area) < 1e-4f) {
+            return;
+        }
+        float x0 = out[0].x, x1 = out[0].x, y0 = out[0].y, y1 = out[0].y;
+        float u0 = out[0].u / (out[0].q > 1e-6f ? out[0].q : 1.0f), u1 = u0;
+        float v0 = out[0].v / (out[0].q > 1e-6f ? out[0].q : 1.0f), v1 = v0;
+        float minShift = fmaxf(fabsf(u0 - x0), fabsf(v0 - y0));
+        for (int k = 1; k < 3; k++) {
+            if (out[k].x < x0) x0 = out[k].x;
+            if (out[k].x > x1) x1 = out[k].x;
+            if (out[k].y < y0) y0 = out[k].y;
+            if (out[k].y > y1) y1 = out[k].y;
+            float iq = out[k].q > 1e-6f ? (1.0f / out[k].q) : 1.0f;
+            float uk = out[k].u * iq, vk = out[k].v * iq;
+            if (uk < u0) u0 = uk;
+            if (uk > u1) u1 = uk;
+            if (vk < v0) v0 = vk;
+            if (vk > v1) v1 = vk;
+            float sh = fmaxf(fabsf(uk - out[k].x), fabsf(vk - out[k].y));
+            if (sh < minShift) minShift = sh;
+        }
+        if (x1 <= (float)win->x0 || x0 >= (float)win->x1 || y1 <= (float)win->y0 || y0 >= (float)win->y1) {
+            return;
+        }
+        u32 uMask = 0, dummy = 0;
+        int ux0, ux1, uy0, uy1, dx0, dx1;
+        int hasDst = fbTileMask(x0, x1, 31, &fbDstMask, &dx0, &dx1) &&
+                     fbTileMask(y0, y1, 31, &dummy, &fbDy0, &fbDy1);
+        int hasSrc = fbTileMask(u0, u1, 31, &uMask, &ux0, &ux1) &&
+                     fbTileMask(v0, v1, 31, &dummy, &uy0, &uy1);
+        if (!hasDst) {
+            fbDy1 = -1;
+        }
+        /* Split into a fresh feedback copy whenever a translationally shifted distortion
+         * triangle (every vertex UV displaced >= 1.5 px from XY, e.g. vortex/lens effects
+         * 69 & 276) samples a 16x16 tile already written by the current batch. Pure radial
+         * heat-haze puffs anchored at uv(p0)==xy(p0) (e.g. Hellfire) stay coalesced. */
+        int overlap = 0;
+        if (minShift >= 1.5f && hasSrc) {
+            for (int ty = uy0; ty <= uy1; ty++) {
+                if (s_FbTiles[ty] & uMask) {
+                    overlap = 1;
+                    break;
+                }
+            }
+        }
+        fbCanCoalesce = !overlap;
+    }
     int overAlpha = 0;
     u8 isOver = 0;
     if ((s->flags & GS_TEXTURE) && (s->flags & GS_BLEND) && (s->alpha & 0xFFu) == 0x44u) {
@@ -2468,7 +2539,7 @@ static void hwDrawVertices(const GsState *s, u32 stateGen, const u32 *palette, u
         (s_CachedStateGen == stateGen || ((!isFeedback || kind == GS_TRIANGLE) && memcmp(s, &s_CachedState, sizeof(GsState)) == 0))) {
         HwDrawCall *prev = &s_Draws[s_DrawCount - 1];
         u32 prevBm = prev->pipeKey & 31u;
-        int fbOk = !isFeedback ? !prev->isFeedback : (prev->isFeedback && kind == GS_TRIANGLE);
+        int fbOk = !isFeedback ? !prev->isFeedback : (prev->isFeedback && fbCanCoalesce);
         if (fbOk && !prev->is3d && !prev->isDepthClear && prev->isOver == isOver &&
             !(overAlpha && prevBm == HW_BLEND_SRC_ALPHA) &&
             !(!overAlpha && prevBm == HW_BLEND_SRC_ALPHA_OVER) &&
@@ -2476,6 +2547,11 @@ static void hwDrawVertices(const GsState *s, u32 stateGen, const u32 *palette, u
             s_CachedStateGen = stateGen;
             s_VertCount += nVerts;
             prev->vertCount += nVerts;
+            if (isFeedback) {
+                for (int ty = fbDy0; ty <= fbDy1; ty++) {
+                    s_FbTiles[ty] |= fbDstMask;
+                }
+            }
             return;
         }
     }
@@ -2636,9 +2712,9 @@ static void hwDrawVertices(const GsState *s, u32 stateGen, const u32 *palette, u
     u32 firstVert = s_VertCount;
     s_VertCount += nVerts;
 
-    /* Coalesce with previous draw call if all state matches (for feedback, only GS_TRIANGLE
-     * refraction meshes coalesce; GS_SPRITE recursive full-screen blurs keep separate copies). */
-    if (s_DrawCount > 0 && (!isFeedback || kind == GS_TRIANGLE)) {
+    /* Coalesce with previous draw call if all state matches (for feedback, only non-overlapping
+     * GS_TRIANGLE draws coalesce; overlapping distortion layers and GS_SPRITE blurs keep separate copies). */
+    if (s_DrawCount > 0 && (!isFeedback || fbCanCoalesce)) {
         HwDrawCall *prev = &s_Draws[s_DrawCount - 1];
         if (prev->isFeedback == isFeedback && !prev->is3d && !prev->isDepthClear && prev->isOver == isOver &&
             prev->fbp == s->fbp && prev->fbw == s->fbw && prev->zbp == s->zbp &&
@@ -2652,7 +2728,19 @@ static void hwDrawVertices(const GsState *s, u32 stateGen, const u32 *palette, u
             prev->minu == (float)s->minu && prev->maxu == (float)s->maxu &&
             prev->minv == (float)s->minv && prev->maxv == (float)s->maxv) {
             prev->vertCount += nVerts;
+            if (isFeedback) {
+                for (int ty = fbDy0; ty <= fbDy1; ty++) {
+                    s_FbTiles[ty] |= fbDstMask;
+                }
+            }
             return;
+        }
+    }
+
+    if (isFeedback) {
+        memset(s_FbTiles, 0, sizeof(s_FbTiles));
+        for (int ty = fbDy0; ty <= fbDy1; ty++) {
+            s_FbTiles[ty] |= fbDstMask;
         }
     }
 
