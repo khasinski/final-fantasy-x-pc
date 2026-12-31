@@ -278,6 +278,8 @@ static inline void random_rotation(Matrix m)
     u32 angles[4];
     angles[0] = MsRnd();
     angles[1] = MsRnd();
+    angles[2] = 0;
+    angles[3] = 0;
     EE_GET(void (*)(void *, u32 *), g_ego_rot_mtx_funcs[0])(m, angles);
 }
 
