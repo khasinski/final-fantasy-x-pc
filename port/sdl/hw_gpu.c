@@ -51,6 +51,7 @@ typedef struct HwDrawCall {
     u8 is3d;
     u8 isDepthClear;        /* 1: mid-frame CPU/GIF write to depth buffer (e.g. op_zbuf_fill); fixAlpha holds clear depth.
                              * 2: the same for a frame buffer; fogcol holds its colour as RGBA8 */
+    u8 isOver;              /* a texture drawn with alpha above 128, see hwRecord */
     u32 texRtFbp;
     u32 texCacheSlot;       /* index into s_TexCache, or ~0u for white/RT */
     u32 uniform3dIdx;       /* index into s_Uniforms3d when is3d != 0 */
@@ -429,6 +430,7 @@ typedef struct HwDepthTrack {
     GsPages fillPages;
     u32 fillWord;
     u8 valid, fillActive;
+    u32 round;              /* the last submission that drew here: a height counts for one frame only */
 } HwDepthTrack;
 
 static HwRT s_RTs[MAX_RTS];
@@ -436,6 +438,8 @@ static HwDepth s_Depths[MAX_DEPTHS];
 static HwDepthTrack s_DepthTrack[MAX_DEPTHS];
 
 static HwDepthTrack s_ColorTrack[MAX_DEPTHS];      /* the same for frame buffers: zbp and zpsm are those of the frame */
+
+static u32 s_SubmitRound = 1;
 
 static void trackSurface(HwDepthTrack *table, u32 bp, u32 bw, u32 psm, const GsWindow *win)
 {
@@ -457,11 +461,13 @@ static void trackSurface(HwDepthTrack *table, u32 bp, u32 bw, u32 psm, const GsW
     HwDepthTrack *t = &table[slot];
     t->fillActive = 0;
     u32 lh = win->y1 > 64 ? (u32)win->y1 : 64u;
-    if (!t->valid || t->fbw != bw || t->zpsm != psm || lh > t->lh) {
+    int fresh = t->round != s_SubmitRound;
+    t->round = s_SubmitRound;
+    if (!t->valid || t->fbw != bw || t->zpsm != psm || lh > t->lh || (fresh && lh != t->lh)) {
         t->zbp = bp;
         t->fbw = bw;
         t->zpsm = psm;
-        if (lh > t->lh) {
+        if (lh > t->lh || fresh) {
             t->lh = lh;
         }
         memset(&t->pages, 0, sizeof(t->pages));
@@ -800,7 +806,18 @@ static HwRT *getOrCreateRT(SDL_GPUCommandBuffer *commands, u32 fbp, u32 fbw, u32
     vramTrackPeak();
     rt->valid = 1;
     rt->lastUsedFrame = ffxFrameCount;
+    /* A new target starts with what the memory holds: a 24-bit one keeps the alpha there, which a texture may use later.
+     * Not where another target was drawn: the memory is out of date. */
     rt->cpuDirty = (u8)rtHasCpuDirtyPages(fbp);
+    if (!rt->cpuDirty && fbp / 32u < GS_PAGES) {
+        u32 last = fbp / 32u + rtPageCount(rt);
+        rt->cpuDirty = 1;
+        for (u32 p = fbp / 32u; p < last && p < GS_PAGES; p++) {
+            if (s_PageOwner[p] >= 0) {
+                rt->cpuDirty = 0;
+            }
+        }
+    }
     return rt;
 }
 
@@ -1713,8 +1730,8 @@ static void hwRecord(SDL_GPUCommandBuffer *commands)
                     u32 *row = dst + (size_t)y * lw;
                     for (u32 x = 0; x < lw; x++) {
                         u32 px = gsReadPixel(psm, curRt->fbp, curRt->fbw, x, y);
-                        if (psm == 1u) {
-                            px |= 0x80000000u;
+                        if (psm == PSMCT24) {
+                            px = gsReadPixel(PSMCT32, curRt->fbp, curRt->fbw, x, y);
                         } else if (psm == 2u || psm == 10u) {
                             u32 r = (px & 0x1Fu) << 3;
                             u32 g = ((px >> 5) & 0x1Fu) << 3;
@@ -1951,12 +1968,13 @@ static void hwRecord(SDL_GPUCommandBuffer *commands)
             SDL_PushGPUVertexUniformData(commands, 0, &vu, sizeof(vu));
         }
 
+        u32 fixByte = (dc->pipeKey & 31u) == HW_BLEND_FIX_ALPHA ? (u32)(dc->fixAlpha * 128.0f + 0.5f) : 0u;
         struct {
             u32 flags[4];
             float texSize[4];
             float texClamp[4];
         } fu = {
-            .flags = { dc->gsFlags, dc->fragFlagsY, dc->fragFlagsZ, dc->fogcol },
+            .flags = { dc->gsFlags, dc->fragFlagsY, dc->fragFlagsZ | (dc->texIsRt == 1 ? 128u : 0u), (dc->fogcol & 0xFFFFFFu) | fixByte << 24 },
             .texSize = { texW, texH, texW > 0.0f ? 1.0f / texW : 1.0f, texH > 0.0f ? 1.0f / texH : 1.0f },
             .texClamp = { dc->minu, dc->maxu, dc->minv, dc->maxv },
         };
@@ -1980,6 +1998,25 @@ static void hwRecord(SDL_GPUCommandBuffer *commands)
             SDL_DrawGPUPrimitives(pass, dc->vertCount, 1, dc->firstVert, 0);
             s_HwStats.draws += 2;
             s_HwStats.verts += dc->vertCount * 2;
+        } else if (dc->isOver) {
+            /* Cs * As + Cd * (1 - As) with As up to 2: the hardware clips Cs * As before it takes Cd * (As - 1) away. Pixels up to
+             * As = 1 are drawn as usual; for the others the part above 1 is added in a pass of its own. */
+            static const struct { u32 blend, alphaMode, side, z; } passes[] = {
+                { HW_BLEND_SRC_ALPHA, 1, 1, 1 }, { HW_BLEND_SRC_ALPHA_OVER, 4, 2, 1 }, { HW_BLEND_ADD_SRC, 5, 2, 0 },
+            };
+            for (u32 k = 0; k < 3; k++) {
+                u32 key = (dc->pipeKey & ~31u) | passes[k].blend | 1u << 12;
+                if (!passes[k].z) {
+                    key &= ~(1u << 7);
+                }
+                SDL_BindGPUGraphicsPipeline(pass, getPipeline(key));
+                curPipeKey = key;
+                fu.flags[1] = (dc->fragFlagsY & ~(7u << 20)) | passes[k].alphaMode << 20 | passes[k].side << 23;
+                SDL_PushGPUFragmentUniformData(commands, 0, &fu, sizeof(fu));
+                SDL_DrawGPUPrimitives(pass, dc->vertCount, 1, dc->firstVert, 0);
+            }
+            s_HwStats.draws += 3;
+            s_HwStats.verts += dc->vertCount * 3;
         } else {
             SDL_PushGPUFragmentUniformData(commands, 0, &fu, sizeof(fu));
             SDL_DrawGPUPrimitives(pass, dc->vertCount, 1, dc->firstVert, 0);
@@ -1993,6 +2030,7 @@ static void hwRecord(SDL_GPUCommandBuffer *commands)
     }
     s_VertCount = 0;
     s_DrawCount = 0;
+    s_SubmitRound++;
     s_Uniform3dCount = 0;
     s_PendingStaticCount = 0;
     s_StaticStagingCount = 0;
@@ -2403,6 +2441,12 @@ static void hwDrawVertices(const GsState *s, u32 stateGen, const u32 *palette, u
     static u64 s_LastHashPalVal;
     u8 isFeedback = (s->flags & GS_FEEDBACK) != 0;
     int overAlpha = 0;
+    u8 isOver = 0;
+    if ((s->flags & GS_TEXTURE) && (s->flags & GS_BLEND) && (s->alpha & 0xFFu) == 0x44u) {
+        for (u32 k = 0; k < nVerts; k++) {
+            isOver |= out[k].rgba >> 24 > 128u;
+        }
+    }
     if (!(s->flags & GS_TEXTURE) && (s->flags & GS_BLEND)) {
         u32 maxRgb = 0, maxA = 0;
         for (u32 k = 0; k < nVerts; k++) {
@@ -2425,7 +2469,7 @@ static void hwDrawVertices(const GsState *s, u32 stateGen, const u32 *palette, u
         HwDrawCall *prev = &s_Draws[s_DrawCount - 1];
         u32 prevBm = prev->pipeKey & 31u;
         int fbOk = !isFeedback ? !prev->isFeedback : (prev->isFeedback && kind == GS_TRIANGLE);
-        if (fbOk && !prev->is3d && !prev->isDepthClear &&
+        if (fbOk && !prev->is3d && !prev->isDepthClear && prev->isOver == isOver &&
             !(overAlpha && prevBm == HW_BLEND_SRC_ALPHA) &&
             !(!overAlpha && prevBm == HW_BLEND_SRC_ALPHA_OVER) &&
             prev->scX0 == win->x0 && prev->scY0 == win->y0 && prev->scX1 == win->x1 && prev->scY1 == win->y1) {
@@ -2596,7 +2640,7 @@ static void hwDrawVertices(const GsState *s, u32 stateGen, const u32 *palette, u
      * refraction meshes coalesce; GS_SPRITE recursive full-screen blurs keep separate copies). */
     if (s_DrawCount > 0 && (!isFeedback || kind == GS_TRIANGLE)) {
         HwDrawCall *prev = &s_Draws[s_DrawCount - 1];
-        if (prev->isFeedback == isFeedback && !prev->is3d && !prev->isDepthClear &&
+        if (prev->isFeedback == isFeedback && !prev->is3d && !prev->isDepthClear && prev->isOver == isOver &&
             prev->fbp == s->fbp && prev->fbw == s->fbw && prev->zbp == s->zbp &&
             prev->scX0 == win->x0 && prev->scY0 == win->y0 && prev->scX1 == win->x1 && prev->scY1 == win->y1 &&
             prev->pipeKey == pipeKey && prev->gsFlags == s->flags &&
@@ -2644,6 +2688,7 @@ static void hwDrawVertices(const GsState *s, u32 stateGen, const u32 *palette, u
     dc->isDepthClear = 0;
     dc->texRtFbp = texRtFbp;
     dc->texCacheSlot = texSlot;
+    dc->isOver = isOver;
     dc->uniform3dIdx = 0;
     trackSurfaces(s, win);
     s_CachedState = *s;
@@ -2857,6 +2902,7 @@ static void hwDrawStaticMap(const GsState *s, u32 stateGen, const u32 *palette, 
     dc->isDepthClear = 0;
     dc->texRtFbp = texRtFbp;
     dc->texCacheSlot = texSlot;
+    dc->isOver = 0;
     dc->uniform3dIdx = uIdx;
     trackSurfaces(s, win);
 }

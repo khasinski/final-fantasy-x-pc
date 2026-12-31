@@ -11,7 +11,7 @@
 SAMPLED_TEX(0) uTex;
 
 FUNIFORMS FragParams {
-    uvec4 flags;    /* x: gsFlags, y: tfx|(ate<<2)|(atst<<3)|(afail<<6)|(aref<<8)|(alphaMode<<16), z: wms|(wmt<<2)|(isRT<<4)|(rgb24<<5)|(aem<<6)|(ta0<<8), w: fogCol */
+    uvec4 flags;    /* x: gsFlags, y: tfx|(ate<<2)|(atst<<3)|(afail<<6)|(aref<<8)|(alphaMode<<16), z: wms|(wmt<<2)|(isRT<<4)|(rgb24<<5)|(aem<<6)|(of a frame<<7)|(ta0<<8), w: fogCol|(fix<<24) */
     vec4 texSize;   /* texW, texH, invTexW, invTexH */
     vec4 texClamp;  /* minu, maxu, minv, maxv */
 };
@@ -124,6 +124,19 @@ void main()
     }
 
     uint alphaMode = (flags.y >> 20u) & 7u;
+    if ((flags.z & 128u) != 0u && (gsFlags & 4u) != 0u) {
+        /* The picture of the last frame drawn again: the GS cuts fractions off where the hardware rounds, and over many frames
+         * that adds up to a much darker picture. The blend rounds too, so half a step is taken away before it. */
+        float share = alphaMode == 1u ? min(col.a * (255.0 / 128.0), 1.0) : float(flags.w >> 24u) * (1.0 / 128.0);
+        col.rgb = floor(col.rgb * 255.0 + 0.01) * (1.0 / 255.0);
+        if (share > 0.0) {
+            col.rgb = max(col.rgb - vec3(0.498 / 255.0) / share, vec3(0.0));
+        }
+    }
+    uint side = (flags.y >> 23u) & 3u;      /* 1: only alpha up to 128, 2: only above */
+    if (side != 0u && (side == 2u) != (col.a * 255.0 > 128.5)) {
+        discard;
+    }
     if (alphaMode == 1u) {
         col.a = clamp(col.a * (255.0 / 128.0), 0.0, 1.0);
     } else if (alphaMode == 2u) {
@@ -142,6 +155,9 @@ void main()
         float t = clamp(as - 1.0, 0.0, 1.0);
         col.rgb = clamp(col.rgb * (1.0 + t), vec3(0.0), vec3(1.0));
         col.a = t;
+    } else if (alphaMode == 5u) {
+        /* What alphaMode 4 clipped */
+        col.rgb = clamp(col.rgb * (col.a * (255.0 / 128.0)) - 1.0, vec3(0.0), vec3(1.0));
     } else if ((gsFlags & 512u) != 0u) {
         col.a = max(col.a, 128.0 / 255.0);
     }
