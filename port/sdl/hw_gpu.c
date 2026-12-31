@@ -2321,15 +2321,39 @@ static void hwDrawVertices(const GsState *s, u32 stateGen, const u32 *palette, u
             b.u = 512.0f;
             a.v = (float)(ffxPauseSnapStrip * 32);
             b.v = (float)((ffxPauseSnapStrip + 1) * 32);
-        } else if (fixedUv && gsScale > 1 && (s->wms != 2 || s->wmt != 2)) {
+        } else if (fixedUv && (s->flags & GS_TEXTURE)) {
             int uf0 = v[0].u & 15, uf1 = v[1].u & 15, vf0 = v[0].v & 15, vf1 = v[1].v & 15;
-            if (b.u - a.u >= 2.0f) {
-                if (uf0 == 0) a.u += 0.5f;
-                if (uf1 == 0 || uf1 == 8) b.u -= (uf1 == 8 ? 1.0f : 0.5f);
+            /* PS2 GS_SPRITE evaluates UV at integer pixel corners (floor), so FFX adds +15/16
+             * to the bottom-right UV (e.g. 512.9375, 416.9375 for 512x416 motion blur). On a GPU
+             * evaluating at pixel centers (+0.5), that +15/16 shifts the right/bottom halves by
+             * +1 px per frame and wraps y=415 to y=0. Strip the +15/16 padding so 1:1 stays exact. */
+            if (uf1 == 15 && b.u - a.u >= 2.0f) {
+                b.u -= 15.0f / 16.0f;
+                uf1 = 0;
             }
-            if (b.v - a.v >= 2.0f) {
-                if (vf0 == 0) a.v += 0.5f;
-                if (vf1 == 0 || vf1 == 8) b.v -= (vf1 == 8 ? 1.0f : 0.5f);
+            if (vf1 == 15 && b.v - a.v >= 2.0f) {
+                b.v -= 15.0f / 16.0f;
+                vf1 = 0;
+            }
+            /* Only inset 2D atlas sprites at >1x when linear filtering is active and not sampling a GPU RT. */
+            int isRtTex = 0;
+            if (!(s->flags & GS_INDEXED)) {
+                u32 tp = s->tbp0 / 32u;
+                if ((s->tbp0 % 32u == 0 && tp < GS_PAGES && ((s_RtDrawnPageMask[tp / 64] >> (tp % 64)) & 1ull)) ||
+                    (findRT(s->tbp0, 0) && findRT(s->tbp0, 0)->drawn)) {
+                    isRtTex = 1;
+                }
+            }
+            int isLinear = (s->flags & GS_MAG_LINEAR) || (s->mmin >= 1);
+            if (gsScale > 1 && isLinear && !isRtTex && (s->wms != 2 || s->wmt != 2)) {
+                if (b.u - a.u >= 2.0f) {
+                    if (uf0 == 0) a.u += 0.5f;
+                    if (uf1 == 0 || uf1 == 8) b.u -= (uf1 == 8 ? 1.0f : 0.5f);
+                }
+                if (b.v - a.v >= 2.0f) {
+                    if (vf0 == 0) a.v += 0.5f;
+                    if (vf1 == 0 || vf1 == 8) b.v -= (vf1 == 8 ? 1.0f : 0.5f);
+                }
             }
         }
         HwVertex tr = a; tr.x = b.x; tr.u = b.u;
