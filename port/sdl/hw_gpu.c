@@ -2456,6 +2456,14 @@ static void hwDrawVertices(const GsState *s, u32 stateGen, const u32 *palette, u
         HwVertex a, b;
         MAKE_V(a, v[0], v[1]);
         MAKE_V(b, v[1], v[1]);
+        /* Match PS2 GS sprite rasterization (ceil16 in gs_setup.c): sprites with -0.5..511.5
+         * coordinates cover integer pixels 0..511; without snapping, top-left fill drops x=511/y=415. */
+        if (!fixedUv) {
+            a.x = ceilf(a.x);
+            a.y = ceilf(a.y);
+            b.x = ceilf(b.x);
+            b.y = ceilf(b.y);
+        }
         if (ffxPauseSnapStrip >= 0 && ffxPauseSnapStrip < 13 &&
             s_PauseSnapValid && s_PauseSnapScale == gsScale && gsScale > 1 && (s->flags & GS_TEXTURE)) {
             a.u = 0.0f;
