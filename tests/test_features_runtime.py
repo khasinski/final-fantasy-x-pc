@@ -293,11 +293,12 @@ def test_besaid_departure_cutscene_skip(ffx, disc, tmp):
         "--pad", str(pad), "--atel-debug", "--atel-debug-port", str(port), "--hang", "30"
     ], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     s = connect_dbg(port)
-    for _ in range(200):
+    for _ in range(2000):
         st = rpc(s, {"cmd": "status"})
-        if st.get("event_id") == 19:
+        # While the event is still loading, the variable set below would be lost and the scene would end in event 19.
+        if st.get("event_id") == 19 and st.get("vsync", 0) >= 2200:
             break
-        time.sleep(0.05)
+        time.sleep(0.005)
     assert st.get("event_id") == 19, f"did not reach event 19 (got {st})"
     rpc(s, {"cmd": "setvar", "bank": "save", "index": 0, "width": 2, "value": 245})
     rpc(s, {"cmd": "jump", "event_id": 19, "entry": 0})
