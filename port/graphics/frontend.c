@@ -3,6 +3,7 @@
 #include "gs.h"
 #include "texture.h"
 #include "../platform/platform.h"
+#include "ffx_features.h"
 #ifdef FFX_SDL
 #include "sdl_host.h"
 #endif
@@ -417,3 +418,15 @@ void ffxRendererReport(void)
         }
     }
 }
+
+#ifndef FFX_SDL
+/* The menu keeps its sharp background in the hw renderer, which this build does not have. */
+void ffxHwCapturePauseScreen(unsigned int fbpPages)
+{
+    (void)fbpPages;
+}
+
+void ffxHwReleasePauseScreen(void)
+{
+}
+#endif
