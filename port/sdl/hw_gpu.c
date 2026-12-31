@@ -2318,13 +2318,14 @@ static void hwDrawVertices(const GsState *s, u32 stateGen, const u32 *palette, u
         }
     }
 
-    if (s_DrawCount > 0 && !isFeedback &&
+    if (s_DrawCount > 0 &&
         s_CachedWriteGen == s_GsWriteGen && s_CachedRtGen == s_RtGen &&
         s_CachedPalKey == paletteKey &&
-        (s_CachedStateGen == stateGen || memcmp(s, &s_CachedState, sizeof(GsState)) == 0)) {
+        (s_CachedStateGen == stateGen || ((!isFeedback || kind == GS_TRIANGLE) && memcmp(s, &s_CachedState, sizeof(GsState)) == 0))) {
         HwDrawCall *prev = &s_Draws[s_DrawCount - 1];
         u32 prevBm = prev->pipeKey & 31u;
-        if (!prev->isFeedback && !prev->is3d && !prev->isDepthClear &&
+        int fbOk = !isFeedback ? !prev->isFeedback : (prev->isFeedback && kind == GS_TRIANGLE);
+        if (fbOk && !prev->is3d && !prev->isDepthClear &&
             !(overAlpha && prevBm == HW_BLEND_SRC_ALPHA) &&
             !(!overAlpha && prevBm == HW_BLEND_SRC_ALPHA_OVER) &&
             prev->scX0 == win->x0 && prev->scY0 == win->y0 && prev->scX1 == win->x1 && prev->scY1 == win->y1) {
@@ -2491,10 +2492,11 @@ static void hwDrawVertices(const GsState *s, u32 stateGen, const u32 *palette, u
     u32 firstVert = s_VertCount;
     s_VertCount += nVerts;
 
-    /* Coalesce with previous draw call if all state matches and not feedback */
-    if (s_DrawCount > 0 && !isFeedback) {
+    /* Coalesce with previous draw call if all state matches (for feedback, only GS_TRIANGLE
+     * refraction meshes coalesce; GS_SPRITE recursive full-screen blurs keep separate copies). */
+    if (s_DrawCount > 0 && (!isFeedback || kind == GS_TRIANGLE)) {
         HwDrawCall *prev = &s_Draws[s_DrawCount - 1];
-        if (!prev->isFeedback && !prev->is3d && !prev->isDepthClear &&
+        if (prev->isFeedback == isFeedback && !prev->is3d && !prev->isDepthClear &&
             prev->fbp == s->fbp && prev->fbw == s->fbw && prev->zbp == s->zbp &&
             prev->scX0 == win->x0 && prev->scY0 == win->y0 && prev->scX1 == win->x1 && prev->scY1 == win->y1 &&
             prev->pipeKey == pipeKey && prev->gsFlags == s->flags &&
