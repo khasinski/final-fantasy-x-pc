@@ -8,6 +8,8 @@
 #include "ffx_features.h"
 
 #include "game_libc.h"
+#include "ffx/funcs_battle.h"
+#include "ffx/effect_overlay.h"
 #include "ffx/globals.h"
 #include "ffx/menu_queue.h"
 #include "ffx/atel_expansion.h"
@@ -1879,8 +1881,8 @@ void ffxAtelDbgVsync(void)
         return;
     }
 
-    /* Execute queued event jump safely on the game thread */
-    if (s_pendingJump) {
+    /* Execute queued event jump safely on the game thread, once the effect of the present event is gone: the game stops otherwise */
+    if (s_pendingJump && MsEventEffectGetStat() == EFFECT_STATE_IDLE) {
         int ev = s_pendingJumpEvent;
         int ent = s_pendingJumpEntry;
         s_pendingJump = 0;

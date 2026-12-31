@@ -8,6 +8,8 @@
 #include "ffx/chr_cmd.h"
 #include "ffx/atel_actor_table.h"
 #include "ffx/funcs_menu.h"
+#include "ffx/funcs_battle.h"
+#include "ffx/effect_overlay.h"
 #include "game_libc_end.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -357,6 +359,7 @@ void ffxQuickLoadUpdate(void)
     }
     if (!g_TkSceneActive || g_TkEventJumpRequest || MsBattleGetStatus() != 0 ||
         g_MovieMode != 0 || g_TkMenuMainActiveMask != 0 ||
+        MsEventEffectGetStat() != EFFECT_STATE_IDLE || /* the game stops when an event is left with its effect loaded */
         !g_AtelCurCtrlWork || !(g_AtelCurCtrlWork->flags.w & 0x80)) {
         ffxLog("quickload: unavailable here");
         showHudToast("QUICKLOAD UNAVAILABLE");

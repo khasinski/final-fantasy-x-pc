@@ -350,6 +350,40 @@ def test_walkable_without_menu_stops_cutscene_skip(ffx, disc, tmp):
     print(f"PASS: event 381 walkable scene without menu/minimap finishes cutscene skip ({skips})")
 
 
+def test_quickload_during_event_effect(ffx, disc, tmp):
+    """Quick load while the effect of a scene is loaded (event 70 begins with one) must be refused: leaving the event then
+    stops the game in MsEventEffectFree."""
+    card = tmp / "card_effect"
+    card.mkdir()
+    pad = tmp / "effect.pad"
+    pad.write_text("1400 4 START\n1570 4 DOWN\n1610 4 CROSS EVERY=60 UNTIL=2020\n")
+    port = 19969
+    p = subprocess.Popen([
+        ffx, "--disc", disc, "--card", str(card), "--renderer", "null", "--sound", "null",
+        "--clock", "20260101120000", "--probe", "event:70", "--probe-at", "2050",
+        "--pad", str(pad), "--atel-debug", "--atel-debug-port", str(port), "--hang", "30"
+    ], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    s = connect_dbg(port)
+    for _ in range(1000):
+        st = rpc(s, {"cmd": "status"})
+        if not st or st.get("event_id") == 70:
+            break
+        time.sleep(0.01)
+    assert st.get("event_id") == 70, f"did not reach event 70 (got {st})"
+    rpc(s, {"cmd": "quicksave"})
+    time.sleep(0.05)
+    for _ in range(5):
+        rpc(s, {"cmd": "quickload"})
+        time.sleep(0.05)
+    assert rpc(s, {"cmd": "status"}), "the game stopped after a quick load during an event effect"
+    rpc(s, {"cmd": "stop_game"})
+    s.close()
+    _, err = p.communicate(timeout=20)
+    assert p.returncode == 0, f"quick load during an event effect failed (rc={p.returncode}):\n{err[-1000:]}"
+    assert "quicksave: event 70" in err and "quickload: unavailable here" in err, err[-1000:]
+    print("PASS: quick load is refused while an event effect is loaded")
+
+
 def main():
     if len(sys.argv) < 2:
         print("usage: test_features_runtime.py <ffx_binary>", file=sys.stderr)
@@ -361,6 +395,7 @@ def main():
         test_boot_preserves_autosave(ffx, disc, tmp)
         test_soft_reset_with_cutscene_skip(ffx, disc, tmp)
         test_cutscene_skip_closes_subtitles(ffx, disc, tmp)
+        test_quickload_during_event_effect(ffx, disc, tmp)
         test_besaid_departure_cutscene_skip(ffx, disc, tmp)
         test_walkable_without_menu_stops_cutscene_skip(ffx, disc, tmp)
         test_load_save_quicksave_quickload_autosave(ffx, disc, tmp)
