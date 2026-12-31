@@ -271,25 +271,39 @@ static SDL_GPUTexture *enlarge(SDL_GPUCommandBuffer *commands, SDL_GPUTexture *s
     return s_Enlarged;
 }
 
+extern int g_MovieMode;
+static float s_ShownAspect;
+
 static void computeFrameCrop(const FfxDisplayState *display, int height, float *outAspect, int *outSrcY, int *outSrcH)
 {
     float aspect = ffxAspectValue(display->aspect);
     int srcY = 0, srcH = height;
 
-    if (ffxOptions.aspect != FFX_ASPECT_4_3 && display->aspect == FFX_ASPECT_4_3) {
+    if (ffxOptions.aspect != FFX_ASPECT_4_3 && display->aspect == FFX_ASPECT_4_3 && g_MovieMode != 2) {      /* 2: a film behind a scene, not to be cut */
         int cTop = 0, cBot = 0, mw = 0, mh = 0;
         if (ffxMovieCrop(&cTop, &cBot, &mw, &mh) && mh > 0) {
             int activeH = mh - cTop - cBot;
             if (activeH > mh / 2) {
-                float fmvAspect = (4.0f / 3.0f) * (480.0f / (float)activeH);
+                float fmvAspect = (4.0f / 3.0f) * ((float)mh / (float)activeH);      /* the whole frame is 4:3 */
                 float maxAspect = ffxAspectValue(ffxOptions.aspect);
-                if (fmvAspect > maxAspect) fmvAspect = maxAspect;
+                if (fmvAspect > maxAspect) {      /* leave the part of the bars that the window needs */
+                    fmvAspect = maxAspect;
+                    activeH = (int)((float)mh * (4.0f / 3.0f) / maxAspect + 0.5f);
+                    cTop = (mh - activeH) / 2;
+                    cBot = mh - activeH - cTop;
+                }
                 if (fmvAspect > aspect) {
                     aspect = fmvAspect;
                     srcY = (cTop * height) / mh;
                     srcH = height - ((cTop + cBot) * height) / mh;
                 }
             }
+        }
+    }
+    if (aspect != s_ShownAspect) {
+        s_ShownAspect = aspect;
+        if (getenv("FFX_LOG_ASPECT")) {
+            ffxLog("window aspect: %.3f, rows %d+%d of %d", aspect, srcY, srcH, height);
         }
     }
     *outAspect = aspect;
