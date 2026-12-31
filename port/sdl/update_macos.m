@@ -1,5 +1,8 @@
 /* macOS system TLS HTTPS GET via NSURLSession (Foundation.framework). */
 #import <Foundation/Foundation.h>
+#if !__has_feature(objc_arc)
+#error "needs -fobjc-arc: the answer is used after the block that receives it"
+#endif
 #include "update.h"
 #include <string.h>
 
