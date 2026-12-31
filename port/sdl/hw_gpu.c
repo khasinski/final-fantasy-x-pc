@@ -2514,8 +2514,40 @@ static void hwDrawVertices(const GsState *s, u32 stateGen, const u32 *palette, u
     int overAlpha = 0;
     u8 isOver = 0;
     if ((s->flags & GS_TEXTURE) && (s->flags & GS_BLEND) && (s->alpha & 0xFFu) == 0x44u) {
+        u32 maxVertA = 0;
         for (u32 k = 0; k < nVerts; k++) {
-            isOver |= out[k].rgba >> 24 > 128u;
+            u32 a = out[k].rgba >> 24;
+            if (a > maxVertA) maxVertA = a;
+        }
+        if (maxVertA > 128u) {
+            isOver = 1;
+        } else if ((s->flags & GS_INDEXED) && (s->flags & 16u) && palette) {
+            static u32 s_LastMaxAPalKey;
+            static u8 s_LastMaxAPalVal;
+            u32 maxPalA;
+            if (paletteKey && paletteKey == s_LastMaxAPalKey) {
+                maxPalA = s_LastMaxAPalVal;
+            } else {
+                u32 entries = (s->tpsm == PSMT8 || s->tpsm == PSMT8H) ? 256u : 16u;
+                maxPalA = 0;
+                for (u32 k = 0; k < entries; k++) {
+                    u32 pa = palette[k] >> 24;
+                    if (pa > maxPalA) maxPalA = pa;
+                }
+                if (paletteKey) {
+                    s_LastMaxAPalKey = paletteKey;
+                    s_LastMaxAPalVal = (u8)maxPalA;
+                }
+            }
+            if (maxPalA > 128u) {
+                if (s->tfx == 1u || s->tfx == 3u) {
+                    isOver = 1;
+                } else if (s->tfx == 2u) {
+                    isOver = (maxPalA + maxVertA > 128u);
+                } else {
+                    isOver = (maxPalA * maxVertA > 128u * 128u);
+                }
+            }
         }
     }
     if (!(s->flags & GS_TEXTURE) && (s->flags & GS_BLEND)) {
