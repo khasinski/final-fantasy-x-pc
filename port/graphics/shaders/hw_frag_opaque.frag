@@ -11,7 +11,7 @@
 SAMPLED_TEX(0) uTex;
 
 FUNIFORMS FragParams {
-    uvec4 flags;    /* x: gsFlags, y: tfx|...|alphaMode<<16, z: wms|(wmt<<2)|(isRT<<4), w: fogCol */
+    uvec4 flags;    /* x: gsFlags, y: tfx|...|alphaMode<<16, z: wms|(wmt<<2)|(isRT<<4)|(rgb24<<5)|(aem<<6)|(ta0<<8), w: fogCol */
     vec4 texSize;   /* texW, texH, invTexW, invTexH */
     vec4 texClamp;  /* minu, maxu, minv, maxv */
 };
@@ -65,6 +65,10 @@ void main()
         uv.x = wrapCoord(texCoord.x, wms, texSize.x, texSize.z, texClamp.x, texClamp.y);
         uv.y = wrapCoord(texCoord.y, wmt, texSize.y, texSize.w, texClamp.z, texClamp.w);
         vec4 tex = texture(uTex, uv);
+        if ((flags.z & 32u) != 0u) {
+            /* A 24-bit view of a render target has no alpha of its own: the GS takes it from TEXA. */
+            tex.a = (flags.z & 64u) != 0u && max(tex.r, max(tex.g, tex.b)) < 0.5 / 255.0 ? 0.0 : float(flags.z >> 8u & 255u) * (1.0 / 255.0);
+        }
         uint tfx = flags.y & 3u;
         bool tcc = (gsFlags & 16u) != 0u;
 

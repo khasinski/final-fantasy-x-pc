@@ -40,7 +40,7 @@ typedef struct HwDrawCall {
     u32 pipeKey;
     u32 gsFlags;
     u32 fragFlagsY;         /* tfx | (ate<<2) | (atst<<3) | (afail<<6) | (aref<<8) | (alphaMode<<16) */
-    u32 fragFlagsZ;         /* wms | (wmt<<2) | (isRT<<4) */
+    u32 fragFlagsZ;         /* wms | (wmt<<2) | see rtTextureFlags */
     u32 fogcol;
     float fixAlpha;
     float texW, texH;
@@ -1988,6 +1988,12 @@ static void markDrawn(const GsState *s, const GsWindow *win)
     }
 }
 
+/* For the fragment shader: the texture is a render target. Seen as PSMCT24, its alpha comes from TEXA. */
+static u32 rtTextureFlags(const GsState *s)
+{
+    return s->tpsm == PSMCT24 ? 16u | 32u | (s->flags & GS_AEM ? 64u : 0u) | (s->ta0 & 255u) << 8 : 16u;
+}
+
 static void hwDrawVertices(const GsState *s, u32 stateGen, const u32 *palette, u32 paletteKey, int kind, const void *vertsPtr, int gouraud, const void *windowPtr)
 {
     const GsVertex *v = (const GsVertex *)vertsPtr;
@@ -2201,7 +2207,7 @@ static void hwDrawVertices(const GsState *s, u32 stateGen, const u32 *palette, u
         if (rtDrawn) {
             texIsRt = 1;
             texRtFbp = s->tbp0;
-            fragFlagsZ |= 16u;
+            fragFlagsZ |= rtTextureFlags(s);
         } else {
             u64 palHash = 0;
             if (s->flags & GS_INDEXED) {
@@ -2415,7 +2421,7 @@ static void hwDrawStaticMap(const GsState *s, u32 stateGen, const u32 *palette, 
         if (rtDrawn) {
             texIsRt = 1;
             texRtFbp = s->tbp0;
-            fragFlagsZ |= 16u;
+            fragFlagsZ |= rtTextureFlags(s);
         } else {
             static u32 s_LastHashPalKey3d;
             static u64 s_LastHashPalVal3d;
