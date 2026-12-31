@@ -1322,6 +1322,19 @@ void MenuMain_SaveVram7Blocks(void) {
     }
 }
 
+#ifndef __mips__
+static int s_ScreenIs43; /* the saved picture is a 4:3 one, such as a painted room: it must not be widened */
+
+/* Before the first swap of a pause or a menu, which would already make the next frame a wide one. */
+static void keepScreenShape(void)
+{
+    s_ScreenIs43 = ffxWide == 1.0f;
+    if (s_ScreenIs43) {
+        ffxWideForce43();
+    }
+}
+#endif
+
 void MenuMain_SaveFrameBuffer(void)
 {
     SgDispEnv *disp = Sg_GetDBuffDC(&g_TkMenuMainDBuffIndex)->disp;
@@ -1335,6 +1348,9 @@ void MenuMain_SaveFrameBuffer(void)
     src = disp->dispfb.words[0] & 0x1FF;
 #ifndef __mips__
     ffxHwCapturePauseScreen((unsigned int)src);
+    if (s_ScreenIs43) { /* a pause swaps once more before it draws the picture */
+        ffxWideForce43();
+    }
 #endif
     src <<= 11;
     for (i = 0; i < SCREEN_BLOCKS; i++) {
@@ -1353,6 +1369,11 @@ void TkMn2DrawScreenStrips(int alpha, int gray, int pos, int unused)
     int stripY = pos;
     int size = FRAME_BLOCK_BYTES;
 
+#ifndef __mips__
+    if (s_ScreenIs43) {
+        ffxWideForce43();
+    }
+#endif
     TkMenuDrawKick();
     TkMenuDrawKick();
     TkVU1SyncPath_thunk();
@@ -1461,6 +1482,9 @@ void TkMenuMainLoop(int mode)
     D_0032649C = 0;
     arg = mode & 0xFFFF;
     if (openMode != TK_MENU_MODE_BTL_END) {
+#ifndef __mips__
+        keepScreenShape();
+#endif
 #ifdef TK_MENU_TRACE
         if (openMode == TK_MENU_MODE_HELP) {
             printf(g_TkTraceHelpJump);
@@ -1652,6 +1676,9 @@ void TkMenuPause(int showMessage)
         done = 0;
         step = -4;
         g_TkMenuFrameCount = ((u8)frameCount ^ 1) & 1;
+#ifndef __mips__
+        keepScreenShape();
+#endif
         /* Keep widescreen active across the initial TkMenuSwapDBuffDc() as well as the
          * first swap in the pause loop so the frozen scene never flashes to 4:3 when pausing. */
         ffxWidePart(FFX_WIDE_SCENE);
