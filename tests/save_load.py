@@ -39,10 +39,11 @@ SHIP_SAVE = {
 
 def beach_save(sound):
     # At the bridge, the voiced dialogue leaves Lulu ready one turn earlier.
-    # Map 66 loads three fields later with sound. Keep walking into the beach.
+    # Map 66 loads later with sound (and SPU Sort takes 14 more fields once
+    # sample loop addresses are preserved). Keep walking into the beach.
     attack = ("36000 5 CROSS EVERY=48 UNTIL=38820" if sound == "iop" else
               "36000 5 CROSS EVERY=48 UNTIL=39070\n39610 5 CROSS\n39650 5 CROSS")
-    down = 242 if sound == "iop" else 238
+    down = 256 if sound == "iop" else 238
     return f"""{attack}
 40110 5 DOWN
 40150 5 CROSS
