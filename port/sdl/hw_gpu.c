@@ -89,7 +89,8 @@ typedef struct HwPendingStatic {
 } HwPendingStatic;
 
 static HwStaticMesh s_StaticMeshes[STATIC_MESH_CAP];
-static u32 s_StaticVertCursor;
+static u32 s_StaticVertCursor, s_StaticMeshCount;
+static u8 s_StaticFull; /* no place for a mesh: empty the cache after this frame */
 static HwMapVertex *s_StaticStaging;
 static u32 s_StaticStagingCount, s_StaticStagingRoom;
 static HwPendingStatic *s_PendingStatic;
@@ -103,34 +104,39 @@ static void *growArray(void *ptr, u32 *room, u32 need, size_t elemSize);
 static u32 findOrAllocStaticMesh(u64 key, const HwMapVertex *verts, u32 vertCount)
 {
     u32 h = (u32)(key ^ (key >> 32)) & STATIC_MESH_MASK;
+    HwStaticMesh *place = NULL;
     for (u32 probe = 0; probe < 32; probe++) {
-        u32 idx = (h + probe) & STATIC_MESH_MASK;
-        HwStaticMesh *e = &s_StaticMeshes[idx];
+        HwStaticMesh *e = &s_StaticMeshes[(h + probe) & STATIC_MESH_MASK];
         if (!e->valid) {
-            if (s_StaticVertCursor + vertCount > STATIC_VB_CAP) {
-                return ~0u;
-            }
-            u32 dstFirst = s_StaticVertCursor;
-            s_StaticVertCursor += vertCount;
-            e->valid = 1;
-            e->key = key;
-            e->firstVert = dstFirst;
-            e->vertCount = vertCount;
-
-            s_StaticStaging = growArray(s_StaticStaging, &s_StaticStagingRoom, s_StaticStagingCount + vertCount, sizeof(*s_StaticStaging));
-            u32 srcFirst = s_StaticStagingCount;
-            memcpy(s_StaticStaging + srcFirst, verts, (size_t)vertCount * sizeof(HwMapVertex));
-            s_StaticStagingCount += vertCount;
-
-            s_PendingStatic = growArray(s_PendingStatic, &s_PendingStaticRoom, s_PendingStaticCount + 1, sizeof(*s_PendingStatic));
-            s_PendingStatic[s_PendingStaticCount++] = (HwPendingStatic){ dstFirst, srcFirst, vertCount };
-            return dstFirst;
+            place = e;
+            break;
         }
         if (e->key == key && e->vertCount == vertCount) {
             return e->firstVert;
         }
     }
-    return ~0u;
+    if (s_StaticVertCursor + vertCount > STATIC_VB_CAP) {
+        s_StaticFull = 1;
+        return ~0u;
+    }
+
+    u32 dstFirst = s_StaticVertCursor;
+    s_StaticVertCursor += vertCount;
+    if (place) {
+        *place = (HwStaticMesh){ .key = key, .firstVert = dstFirst, .vertCount = vertCount, .valid = 1 };
+        s_StaticMeshCount++;
+    } else {
+        s_StaticFull = 1; /* draw it all the same, only without remembering it */
+    }
+
+    s_StaticStaging = growArray(s_StaticStaging, &s_StaticStagingRoom, s_StaticStagingCount + vertCount, sizeof(*s_StaticStaging));
+    u32 srcFirst = s_StaticStagingCount;
+    memcpy(s_StaticStaging + srcFirst, verts, (size_t)vertCount * sizeof(HwMapVertex));
+    s_StaticStagingCount += vertCount;
+
+    s_PendingStatic = growArray(s_PendingStatic, &s_PendingStaticRoom, s_PendingStaticCount + 1, sizeof(*s_PendingStatic));
+    s_PendingStatic[s_PendingStaticCount++] = (HwPendingStatic){ dstFirst, srcFirst, vertCount };
+    return dstFirst;
 }
 
 /* Staging buffer for newly decoded RGBA8 textures waiting for main-thread GPU upload */
@@ -1839,10 +1845,13 @@ static void hwRecord(SDL_GPUCommandBuffer *commands)
     s_Uniform3dCount = 0;
     s_PendingStaticCount = 0;
     s_StaticStagingCount = 0;
-    if (s_StaticVertCursor > (STATIC_VB_CAP * 3) / 4) {
+    /* Many small meshes fill the table long before the vertex buffer: from then on new places had holes in the ground. */
+    if (s_StaticFull || s_StaticVertCursor > (STATIC_VB_CAP * 3) / 4 || s_StaticMeshCount > STATIC_MESH_CAP / 2) {
         SDL_WaitForGPUIdle(dev);
         memset(s_StaticMeshes, 0, sizeof(s_StaticMeshes));
         s_StaticVertCursor = 0;
+        s_StaticMeshCount = 0;
+        s_StaticFull = 0;
     }
     s_PendingTexCount = 0;
     s_TexStagingSize = 0;
