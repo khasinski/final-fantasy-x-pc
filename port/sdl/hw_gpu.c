@@ -20,6 +20,12 @@
 #include "../graphics/shaders/generated/hw_frag_opaque.hlsl.h"
 #include "../graphics/shaders/generated/hw_frag_opaque.msl.h"
 #include "../graphics/shaders/generated/hw_frag_opaque.spv.h"
+#include "../graphics/shaders/generated/fullscreen.hlsl.h"
+#include "../graphics/shaders/generated/fullscreen.msl.h"
+#include "../graphics/shaders/generated/fullscreen.spv.h"
+#include "../graphics/shaders/generated/depth_copy.hlsl.h"
+#include "../graphics/shaders/generated/depth_copy.msl.h"
+#include "../graphics/shaders/generated/depth_copy.spv.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -550,18 +556,20 @@ static s16 s_PageOwner[GS_PAGES]; /* index into s_RTs[] that last drew into each
 /* VRAM accounting (bytes of live GPU textures & buffers) */
 static u64 s_VramRtBytes, s_VramDepthBytes, s_VramTexBytes, s_VramBufBytes;
 static u64 s_VramPeakBytes, s_VramPeakRt, s_VramPeakDepth, s_VramPeakTex, s_VramPeakBuf;
-static u64 s_FeedbackBytes, s_DisplayBytes, s_BgBytes, s_ReadBytes, s_VertBufBytes, s_StaticVbBytes;
+static u64 s_FeedbackBytes, s_DisplayBytes, s_BgBytes, s_ReadBytes, s_DepthReadBytes, s_VertBufBytes, s_StaticVbBytes;
 static u32 s_FeedbackLastFrame, s_LastDisplayFbp = ~0u;
 static volatile int s_NeedReclaim;
-static SDL_GPUTexture *s_BgTex, *s_ReadTex;
+static SDL_GPUTexture *s_BgTex, *s_ReadTex, *s_DepthReadTex;
 static SDL_GPUTexture *s_PauseSnapTex;
 static u32 s_PauseSnapW, s_PauseSnapH;
 static int s_PauseSnapScale;
 static u64 s_PauseSnapBytes;
 static volatile int s_PauseSnapValid;
-static u32 s_BgW, s_BgH, s_ReadW, s_ReadH;
+static u32 s_BgW, s_BgH, s_ReadW, s_ReadH, s_DepthReadW, s_DepthReadH;
 static SDL_GPUTransferBuffer *s_BgTb, *s_ReadTb;
 static u32 s_BgTbSize, s_ReadRoom;
+static SDL_GPUGraphicsPipeline *s_DepthCopyPipe;
+static int s_DepthReadSupported;
 
 static u64 texMipBytes(u32 w, u32 h, u32 levels)
 {
@@ -900,7 +908,7 @@ static HwDepth *getOrCreateDepth(u32 zbp, u32 lw, u32 lh)
     SDL_GPUTextureCreateInfo info = {
         .type = SDL_GPU_TEXTURETYPE_2D,
         .format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
-        .usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET,
+        .usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | (s_DepthReadSupported ? SDL_GPU_TEXTUREUSAGE_SAMPLER : 0),
         .width = lw * (u32)gsScale,
         .height = lh * (u32)gsScale,
         .layer_count_or_depth = 1,
@@ -2214,6 +2222,42 @@ static void hwOpenOnMain(void *arg)
         *error = "hw shader compilation failed";
         return;
     }
+    s_DepthReadSupported =
+        SDL_GPUTextureSupportsFormat(dev, SDL_GPU_TEXTUREFORMAT_D32_FLOAT, SDL_GPU_TEXTURETYPE_2D,
+                                     SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER) &&
+        SDL_GPUTextureSupportsFormat(dev, SDL_GPU_TEXTUREFORMAT_R32_FLOAT, SDL_GPU_TEXTURETYPE_2D,
+                                     SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
+    if (s_DepthReadSupported && !s_DepthCopyPipe) {
+        SDL_GPUShader *vs = NULL, *fs = NULL;
+        SDL_GPUShaderCreateInfo vi = { .stage = SDL_GPU_SHADERSTAGE_VERTEX };
+        gpuShaderCode(&vi, fullscreen_spv, sizeof(fullscreen_spv), fullscreen_msl, fullscreen_hlsl, "vs_5_1");
+        if (vi.code) {
+            vs = SDL_CreateGPUShader(dev, &vi);
+            gpuFreeCode(&vi);
+        }
+        SDL_GPUShaderCreateInfo fi = { .stage = SDL_GPU_SHADERSTAGE_FRAGMENT, .num_samplers = 1, .num_uniform_buffers = 1 };
+        gpuShaderCode(&fi, depth_copy_spv, sizeof(depth_copy_spv), depth_copy_msl, depth_copy_hlsl, "ps_5_1");
+        if (fi.code) {
+            fs = SDL_CreateGPUShader(dev, &fi);
+            gpuFreeCode(&fi);
+        }
+        if (vs && fs) {
+            SDL_GPUColorTargetDescription target = { .format = SDL_GPU_TEXTUREFORMAT_R32_FLOAT };
+            SDL_GPUGraphicsPipelineCreateInfo pi = {
+                .vertex_shader = vs,
+                .fragment_shader = fs,
+                .primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
+                .rasterizer_state = { .fill_mode = SDL_GPU_FILLMODE_FILL, .cull_mode = SDL_GPU_CULLMODE_NONE },
+                .target_info = { .color_target_descriptions = &target, .num_color_targets = 1 },
+            };
+            s_DepthCopyPipe = SDL_CreateGPUGraphicsPipeline(dev, &pi);
+        }
+        if (vs) SDL_ReleaseGPUShader(dev, vs);
+        if (fs) SDL_ReleaseGPUShader(dev, fs);
+        if (!s_DepthCopyPipe) {
+            s_DepthReadSupported = 0;
+        }
+    }
     if (!s_WhiteTex) {
         SDL_GPUTextureCreateInfo wi = {
             .type = SDL_GPU_TEXTURETYPE_2D,
@@ -3413,6 +3457,13 @@ static void hwReclaimIdle(SDL_GPUDevice *dev, u32 rtAge, u32 depthAge, u64 texBu
             s_VramBufBytes -= s_ReadBytes;
             s_ReadBytes = 0;
         }
+        if (s_DepthReadTex) {
+            SDL_ReleaseGPUTexture(dev, s_DepthReadTex);
+            s_DepthReadTex = NULL;
+            s_DepthReadW = s_DepthReadH = 0;
+            s_VramBufBytes -= s_DepthReadBytes;
+            s_DepthReadBytes = 0;
+        }
         if (s_PauseSnapTex) {
             SDL_ReleaseGPUTexture(dev, s_PauseSnapTex);
             s_PauseSnapTex = NULL;
@@ -3436,6 +3487,12 @@ static void hwReadDepthPages(SDL_GPUDevice *dev, int idx, const GsPages *dPages)
     if (!d->tex || !w || !h || !fbw) {
         return;
     }
+    if (!s_DepthReadSupported || !s_DepthCopyPipe) {
+        for (int word = 0; word < GS_PAGES / 64; word++) {
+            s_DrawnDepthPages.bits[word] &= ~dPages->bits[word];
+        }
+        return;
+    }
     u32 psm = d->zpsm;
     u32 pageH = (psm & 7) == 2 ? 64u : 32u;
     u32 yMin = h, yMax = 0;
@@ -3455,10 +3512,35 @@ static void hwReadDepthPages(SDL_GPUDevice *dev, int idx, const GsPages *dPages)
     if (yMin >= yMax) {
         return;
     }
-    u32 dlW = w * sc;
-    u32 dlY = yMin * sc;
-    u32 dlH = (yMax - yMin) * sc;
-    u32 size = dlW * dlH * 4u;
+    if (!s_DepthReadTex || s_DepthReadW != w || s_DepthReadH != h) {
+        if (s_DepthReadTex) {
+            SDL_ReleaseGPUTexture(dev, s_DepthReadTex);
+            s_VramBufBytes -= s_DepthReadBytes;
+            s_DepthReadBytes = 0;
+        }
+        SDL_GPUTextureCreateInfo ci = {
+            .type = SDL_GPU_TEXTURETYPE_2D,
+            .format = SDL_GPU_TEXTUREFORMAT_R32_FLOAT,
+            .usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET,
+            .width = w,
+            .height = h,
+            .layer_count_or_depth = 1,
+            .num_levels = 1,
+        };
+        s_DepthReadTex = SDL_CreateGPUTexture(dev, &ci);
+        s_DepthReadW = s_DepthReadTex ? w : 0;
+        s_DepthReadH = s_DepthReadTex ? h : 0;
+        if (s_DepthReadTex) {
+            s_DepthReadBytes = (u64)w * (u64)h * 4ull;
+            s_VramBufBytes += s_DepthReadBytes;
+            vramTrackPeak();
+        }
+    }
+    if (!s_DepthReadTex) {
+        return;
+    }
+    u32 bandH = yMax - yMin;
+    u32 size = w * bandH * 4u;
     if (size > s_ReadRoom) {
         if (s_ReadTb) SDL_ReleaseGPUTransferBuffer(dev, s_ReadTb);
         SDL_GPUTransferBufferCreateInfo ti = { .usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, .size = size };
@@ -3472,7 +3554,26 @@ static void hwReadDepthPages(SDL_GPUDevice *dev, int idx, const GsPages *dPages)
     if (!cmd) {
         return;
     }
-    SDL_GPUTextureRegion from = { .texture = d->tex, .x = 0, .y = dlY, .w = dlW, .h = dlH, .d = 1 };
+    /* Copy the requested 1x band from D32_FLOAT into an R32_FLOAT color target before
+     * downloading: D3D12 CopyTextureRegion does not allow sub-rect copies of depth textures,
+     * and downsampling in the shader transfers 16x less data at 4x scale. */
+    SDL_GPUColorTargetInfo colorTarget = {
+        .texture = s_DepthReadTex,
+        .load_op = SDL_GPU_LOADOP_DONT_CARE,
+        .store_op = SDL_GPU_STOREOP_STORE,
+    };
+    SDL_GPURenderPass *rp = SDL_BeginGPURenderPass(cmd, &colorTarget, 1, NULL);
+    SDL_GPUViewport vp = { 0, 0, (float)w, (float)bandH, 0.0f, 1.0f };
+    SDL_SetGPUViewport(rp, &vp);
+    SDL_BindGPUGraphicsPipeline(rp, s_DepthCopyPipe);
+    SDL_GPUTextureSamplerBinding bind = { .texture = d->tex, .sampler = s_Samplers[0] };
+    SDL_BindGPUFragmentSamplers(rp, 0, &bind, 1);
+    float params[4] = { 1.0f / (float)(w * sc), 1.0f / (float)(h * sc), (float)yMin, (float)sc };
+    SDL_PushGPUFragmentUniformData(cmd, 0, params, sizeof(params));
+    SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
+    SDL_EndGPURenderPass(rp);
+
+    SDL_GPUTextureRegion from = { .texture = s_DepthReadTex, .x = 0, .y = 0, .w = w, .h = bandH, .d = 1 };
     SDL_GPUTextureTransferInfo to = { .transfer_buffer = s_ReadTb, .offset = 0 };
     SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cmd);
     SDL_DownloadFromGPUTexture(cp, &from, &to);
@@ -3480,11 +3581,10 @@ static void hwReadDepthPages(SDL_GPUDevice *dev, int idx, const GsPages *dPages)
     hwSendCommands(cmd, 1);
 
     double zMax = psm == PSMZ32 ? 4294967295.0 : psm == PSMZ24 ? 16777215.0 : 65535.0;
-    u32 half = sc / 2u;
     const float *zbuf = (const float *)SDL_MapGPUTransferBuffer(dev, s_ReadTb, false);
     if (zbuf) {
         for (u32 y = yMin; y < yMax; y++) {
-            const float *row = zbuf + (size_t)((y - yMin) * sc + half) * dlW;
+            const float *row = zbuf + (size_t)(y - yMin) * w;
             u32 rowBase = d->zbp / 32u + (y / pageH) * fbw;
             for (u32 x = 0; x < w && x < fbw * 64u; x++) {
                 u32 page = (rowBase + x / 64u) % GS_PAGES;
@@ -3492,7 +3592,7 @@ static void hwReadDepthPages(SDL_GPUDevice *dev, int idx, const GsPages *dPages)
                     x |= 63u;
                     continue;
                 }
-                float fz = row[x * sc + half];
+                float fz = row[x];
                 if (fz < 0.0f) fz = 0.0f;
                 if (fz > 1.0f) fz = 1.0f;
                 u32 zv = (u32)(fz * zMax + 0.5);
