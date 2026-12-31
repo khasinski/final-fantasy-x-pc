@@ -94,7 +94,7 @@ void main()
         col.rgb = mix(fogRgb, col.rgb, clamp(inFog, 0.0, 1.0));
     }
 
-    uint alphaMode = (flags.y >> 16u) & 3u;
+    uint alphaMode = (flags.y >> 20u) & 7u;
     if (alphaMode == 1u) {
         col.a = clamp(col.a * (255.0 / 128.0), 0.0, 1.0);
     } else if (alphaMode == 2u) {
@@ -105,6 +105,11 @@ void main()
         float as = col.a * (255.0 / 128.0);
         col.rgb = clamp(col.rgb * as, vec3(0.0), vec3(1.0));
         col.a = clamp(as, 0.0, 1.0);
+    } else if (alphaMode == 4u) {
+        float as = col.a * (255.0 / 128.0);
+        float t = clamp(as - 1.0, 0.0, 1.0);
+        col.rgb = clamp(col.rgb * (1.0 + t), vec3(0.0), vec3(1.0));
+        col.a = t;
     } else if ((gsFlags & 512u) != 0u) {
         col.a = max(col.a, 128.0 / 255.0);
     }

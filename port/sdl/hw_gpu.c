@@ -49,6 +49,7 @@ typedef struct HwDrawCall {
     u8 isFeedback;
     u8 texIsRt;
     u8 is3d;
+    u8 isDepthClear;        /* mid-frame CPU/GIF write to depth buffer (e.g. op_zbuf_fill); fixAlpha holds clear depth */
     u32 texRtFbp;
     u32 texCacheSlot;       /* index into s_TexCache, or ~0u for white/RT */
     u32 uniform3dIdx;       /* index into s_Uniforms3d when is3d != 0 */
@@ -416,11 +417,13 @@ typedef struct HwDepth {
     SDL_GPUTexture *tex;
     u64 vramBytes;
     u32 lastUsedFrame;
+    float clearDepth;
     u8 valid, cleared;
 } HwDepth;
 
 static HwRT s_RTs[MAX_RTS];
 static HwDepth s_Depths[MAX_DEPTHS];
+static u32 s_ActiveZbp, s_ActiveZpsm;
 static GsPages s_DrawnPages;
 static GsPages s_CpuDirtyPages;
 static GsPages s_HighWrittenPages; /* bits 24..31 were written after the last draw with alpha: textures lie there, a readback must keep them */
@@ -814,6 +817,7 @@ enum {
     HW_BLEND_REV_SUB_SRC,        /* (Cd-Cs)*As */
     HW_BLEND_REV_SUB_DST,        /* (Cd-Cs)*Ad */
     HW_BLEND_REV_SUB_FIX,        /* (Cd-Cs)*FIX */
+    HW_BLEND_SRC_ALPHA_OVER,     /* (Cs-Cd)*As + Cd with As > 128 => Cs*(1+t) - Cd*t */
 };
 
 static u32 classifyBlend(u32 alpha, u32 *alphaMode)
@@ -990,6 +994,11 @@ static void fillBlendState(SDL_GPUColorTargetBlendState *bs, u32 mode)
         bs->color_blend_op = SDL_GPU_BLENDOP_REVERSE_SUBTRACT;
         bs->src_color_blendfactor = SDL_GPU_BLENDFACTOR_CONSTANT_COLOR;
         bs->dst_color_blendfactor = SDL_GPU_BLENDFACTOR_CONSTANT_COLOR;
+        break;
+    case HW_BLEND_SRC_ALPHA_OVER:
+        bs->color_blend_op = SDL_GPU_BLENDOP_SUBTRACT;
+        bs->src_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+        bs->dst_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA;
         break;
     default:
         bs->enable_blend = false;
@@ -1214,12 +1223,23 @@ static void findDead(void)
     s_Dead = growArray(s_Dead, &s_DeadRoom, s_DrawCount, 1);
     memset(s_Dead, 0, s_DrawCount);
     for (i = 0; i < s_DrawCount; i++) {
+        if (s_Draws[i].isDepthClear) {
+            continue;
+        }
         if (!surface(colors, &colorCount, s_Draws[i].fbp, s_Draws[i].fbw) || !surface(depths, &depthCount, s_Draws[i].zbp, s_Draws[i].fbw)) {
             return;
         }
     }
     for (i = s_DrawCount; i-- > 0;) {
         const HwDrawCall *dc = &s_Draws[i];
+        if (dc->isDepthClear) {
+            for (k = 0; k < depthCount; k++) {
+                if (depths[k].bp == dc->zbp) {
+                    depths[k].covered = (Cover){ 0 };
+                }
+            }
+            continue;
+        }
         Surface *color = surface(colors, &colorCount, dc->fbp, dc->fbw), *depth = surface(depths, &depthCount, dc->zbp, dc->fbw);
         u32 key = dc->pipeKey, blend = key & 31u, test = key >> 5 & 3u, writesZ = key >> 7 & 1u, mask = key >> 8 & 15u;
         int discards = key >> 12 & 1u, plain = !discards && test == 1u;
@@ -1487,6 +1507,21 @@ static void hwRecord(SDL_GPUCommandBuffer *commands)
 
     for (u32 i = 0; i < s_DrawCount; i++) {
         const HwDrawCall *dc = &s_Draws[i];
+        if (dc->isDepthClear) {
+            if (pass) {
+                SDL_EndGPURenderPass(pass);
+                pass = NULL;
+                curFbp = ~0u;
+                curZbp = ~0u;
+            }
+            for (int d = 0; d < MAX_DEPTHS; d++) {
+                if (s_Depths[d].valid && s_Depths[d].zbp == dc->zbp) {
+                    s_Depths[d].cleared = 0;
+                    s_Depths[d].clearDepth = dc->fixAlpha;
+                }
+            }
+            continue;
+        }
         int needFeedbackCopy = dc->isFeedback && dc->texIsRt && dc->texRtFbp == dc->fbp;
 
         if (!pass || dc->fbp != curFbp || dc->fbw != curFbw || dc->zbp != curZbp || needFeedbackCopy) {
@@ -1640,7 +1675,7 @@ static void hwRecord(SDL_GPUCommandBuffer *commands)
             };
             SDL_GPUDepthStencilTargetInfo depthTarget = {
                 .texture = depth->tex,
-                .clear_depth = 0.0f,
+                .clear_depth = depth->clearDepth,
                 .load_op = depth->cleared ? SDL_GPU_LOADOP_LOAD : SDL_GPU_LOADOP_CLEAR,
                 .store_op = SDL_GPU_STOREOP_STORE,
                 .stencil_load_op = SDL_GPU_LOADOP_DONT_CARE,
@@ -1652,6 +1687,7 @@ static void hwRecord(SDL_GPUCommandBuffer *commands)
                 s_RtGen++;
             }
             depth->cleared = 1;
+            depth->clearDepth = 0.0f;
 
             pass = SDL_BeginGPURenderPass(commands, &colorTarget, 1, &depthTarget);
             s_HwStats.passes++;
@@ -2030,10 +2066,60 @@ static u32 rtTextureFlags(const GsState *s)
     return s->tpsm == PSMCT24 ? 16u | 32u | (s->flags & GS_AEM ? 64u : 0u) | (s->ta0 & 255u) << 8 : 16u;
 }
 
+static GsVertex lerpGsVertex(const GsVertex *a, const GsVertex *b, float t)
+{
+    GsVertex m = *a;
+    m.x = (s32)((float)a->x + (float)(b->x - a->x) * t + 0.5f);
+    m.y = (s32)((float)a->y + (float)(b->y - a->y) * t + 0.5f);
+    m.z = (u32)((double)a->z + ((double)b->z - (double)a->z) * (double)t + 0.5);
+    for (int i = 0; i < 3; i++) {
+        m.rgba[i] = (u8)((float)a->rgba[i] + (float)((int)b->rgba[i] - (int)a->rgba[i]) * t + 0.5f);
+    }
+    m.rgba[3] = 128u;
+    m.fog = (u8)((float)a->fog + (float)((int)b->fog - (int)a->fog) * t + 0.5f);
+    return m;
+}
+
 static void hwDrawVertices(const GsState *s, u32 stateGen, const u32 *palette, u32 paletteKey, int kind, const void *vertsPtr, int gouraud, const void *windowPtr)
 {
     const GsVertex *v = (const GsVertex *)vertsPtr;
     const GsWindow *win = (const GsWindow *)windowPtr;
+
+    /* Split untextured src-alpha triangles that straddle As=128 so <=128 uses
+     * HW_BLEND_SRC_ALPHA and >=128 uses HW_BLEND_SRC_ALPHA_OVER (exact PS2 blend). */
+    if (kind == GS_TRIANGLE && gouraud && !(s->flags & GS_TEXTURE) && (s->flags & GS_BLEND) &&
+        (s->alpha & 0xFFu) == 0x44u) {
+        int o0 = v[0].rgba[3] > 128u, o1 = v[1].rgba[3] > 128u, o2 = v[2].rgba[3] > 128u;
+        int u0 = v[0].rgba[3] < 128u, u1 = v[1].rgba[3] < 128u, u2 = v[2].rgba[3] < 128u;
+        if ((o0 || o1 || o2) && (u0 || u1 || u2)) {
+            if ((o0 + o1 + o2) == 1 && (u0 + u1 + u2) == 1) {
+                /* One vertex >128, one <128, one ==128: single cut into 2 triangles */
+                int hi = o0 ? 0 : o1 ? 1 : 2;
+                int lo = u0 ? 0 : u1 ? 1 : 2;
+                int eq = 3 - hi - lo;
+                float t = (128.0f - (float)v[lo].rgba[3]) / (float)((int)v[hi].rgba[3] - (int)v[lo].rgba[3]);
+                GsVertex m = lerpGsVertex(&v[lo], &v[hi], t);
+                GsVertex tri1[3] = { v[lo], m, v[eq] };
+                GsVertex tri2[3] = { m, v[hi], v[eq] };
+                hwDrawVertices(s, stateGen, palette, paletteKey, kind, tri1, gouraud, windowPtr);
+                hwDrawVertices(s, stateGen, palette, paletteKey, kind, tri2, gouraud, windowPtr);
+                return;
+            }
+            int lone = ((o0 + o1 + o2) == 1) ? (o0 ? 0 : o1 ? 1 : 2) : (u0 ? 0 : u1 ? 1 : 2);
+            int p = (lone + 1) % 3, q = (lone + 2) % 3;
+            float t1 = (128.0f - (float)v[lone].rgba[3]) / (float)((int)v[p].rgba[3] - (int)v[lone].rgba[3]);
+            float t2 = (128.0f - (float)v[lone].rgba[3]) / (float)((int)v[q].rgba[3] - (int)v[lone].rgba[3]);
+            GsVertex m1 = lerpGsVertex(&v[lone], &v[p], t1);
+            GsVertex m2 = lerpGsVertex(&v[lone], &v[q], t2);
+            GsVertex tri1[3] = { v[lone], m1, m2 };
+            GsVertex tri2[3] = { m1, v[p], v[q] };
+            GsVertex tri3[3] = { m1, v[q], m2 };
+            hwDrawVertices(s, stateGen, palette, paletteKey, kind, tri1, gouraud, windowPtr);
+            hwDrawVertices(s, stateGen, palette, paletteKey, kind, tri2, gouraud, windowPtr);
+            hwDrawVertices(s, stateGen, palette, paletteKey, kind, tri3, gouraud, windowPtr);
+            return;
+        }
+    }
 
     float invZMaxF = s->zpsm == PSMZ32 ? (1.0f / 4294967295.0f) : s->zpsm == PSMZ24 ? (1.0f / 16777215.0f) : (1.0f / 65535.0f);
     float texW = (float)(1u << s->tw);
@@ -2167,13 +2253,25 @@ static void hwDrawVertices(const GsState *s, u32 stateGen, const u32 *palette, u
     static u32 s_LastHashPalKey;
     static u64 s_LastHashPalVal;
     u8 isFeedback = (s->flags & GS_FEEDBACK) != 0;
+    int overAlpha = 0;
+    if (!(s->flags & GS_TEXTURE) && (s->flags & GS_BLEND)) {
+        for (u32 k = 0; k < nVerts; k++) {
+            if ((out[k].rgba >> 24) > 128u) {
+                overAlpha = 1;
+                break;
+            }
+        }
+    }
 
     if (s_DrawCount > 0 && !isFeedback &&
         s_CachedWriteGen == s_GsWriteGen && s_CachedRtGen == s_RtGen &&
         s_CachedPalKey == paletteKey &&
         (s_CachedStateGen == stateGen || memcmp(s, &s_CachedState, sizeof(GsState)) == 0)) {
         HwDrawCall *prev = &s_Draws[s_DrawCount - 1];
-        if (!prev->isFeedback && !prev->is3d &&
+        u32 prevBm = prev->pipeKey & 31u;
+        if (!prev->isFeedback && !prev->is3d && !prev->isDepthClear &&
+            !(overAlpha && prevBm == HW_BLEND_SRC_ALPHA) &&
+            !(!overAlpha && prevBm == HW_BLEND_SRC_ALPHA_OVER) &&
             prev->scX0 == win->x0 && prev->scY0 == win->y0 && prev->scX1 == win->x1 && prev->scY1 == win->y1) {
             s_CachedStateGen = stateGen;
             s_VertCount += nVerts;
@@ -2206,9 +2304,13 @@ static void hwDrawVertices(const GsState *s, u32 stateGen, const u32 *palette, u
     }
     u32 alphaMode = 0;
     u32 blendMode = (s->flags & GS_BLEND) ? classifyBlend(s->alpha, &alphaMode) : HW_BLEND_NONE;
+    if (blendMode == HW_BLEND_SRC_ALPHA && overAlpha) {
+        blendMode = HW_BLEND_SRC_ALPHA_OVER;
+        alphaMode = 4u;
+    }
     u32 hasDiscard = (ate && atst != 1u && !(atst == 0u && afail == 2u)) ? 1u : 0u;
     u32 pipeKey = blendMode | (ztst << 5) | (zwrite << 7) | (colorMask << 8) | (hasDiscard << 12);
-    u32 fragFlagsY = (s->tfx & 3u) | (ate << 2) | (atst << 3) | (afail << 6) | (aref << 8) | (alphaMode << 16);
+    u32 fragFlagsY = (s->tfx & 3u) | (ate << 2) | (atst << 3) | (afail << 6) | (aref << 8) | (alphaMode << 20);
     u32 fragFlagsZ = (s->wms & 3u) | ((s->wmt & 3u) << 2);
     float fixAlpha = (float)s->fix * (1.0f / 128.0f);
     if (fixAlpha > 1.0f) fixAlpha = 1.0f;
@@ -2337,7 +2439,7 @@ static void hwDrawVertices(const GsState *s, u32 stateGen, const u32 *palette, u
     /* Coalesce with previous draw call if all state matches and not feedback */
     if (s_DrawCount > 0 && !isFeedback) {
         HwDrawCall *prev = &s_Draws[s_DrawCount - 1];
-        if (!prev->isFeedback && !prev->is3d &&
+        if (!prev->isFeedback && !prev->is3d && !prev->isDepthClear &&
             prev->fbp == s->fbp && prev->fbw == s->fbw && prev->zbp == s->zbp &&
             prev->scX0 == win->x0 && prev->scY0 == win->y0 && prev->scX1 == win->x1 && prev->scY1 == win->y1 &&
             prev->pipeKey == pipeKey && prev->gsFlags == s->flags &&
@@ -2382,9 +2484,12 @@ static void hwDrawVertices(const GsState *s, u32 stateGen, const u32 *palette, u
     dc->isFeedback = isFeedback;
     dc->texIsRt = texIsRt;
     dc->is3d = 0;
+    dc->isDepthClear = 0;
     dc->texRtFbp = texRtFbp;
     dc->texCacheSlot = texSlot;
     dc->uniform3dIdx = 0;
+    s_ActiveZbp = s->zbp;
+    s_ActiveZpsm = s->zpsm;
     s_CachedState = *s;
     s_CachedStateGen = stateGen;
     s_CachedPalKey = paletteKey;
@@ -2434,7 +2539,7 @@ static void hwDrawStaticMap(const GsState *s, u32 stateGen, const u32 *palette, 
     u32 hasDiscard = (ate && atst != 1u && !(atst == 0u && afail == 2u)) ? 1u : 0u;
     u32 pipeKey = blendMode | (ztst << 5) | (zwrite << 7) | (colorMask << 8) | (hasDiscard << 12) |
                   (1u << 13) | ((cull ? 1u : 0u) << 14);
-    u32 fragFlagsY = (s->tfx & 3u) | (ate << 2) | (atst << 3) | (afail << 6) | (aref << 8) | (alphaMode << 16);
+    u32 fragFlagsY = (s->tfx & 3u) | (ate << 2) | (atst << 3) | (afail << 6) | (aref << 8) | (alphaMode << 20);
     u32 fragFlagsZ = (s->wms & 3u) | ((s->wmt & 3u) << 2);
     float fixAlpha = (float)s->fix * (1.0f / 128.0f);
     if (fixAlpha > 1.0f) fixAlpha = 1.0f;
@@ -2593,9 +2698,12 @@ static void hwDrawStaticMap(const GsState *s, u32 stateGen, const u32 *palette, 
     dc->isFeedback = isFeedback;
     dc->texIsRt = texIsRt;
     dc->is3d = 1;
+    dc->isDepthClear = 0;
     dc->texRtFbp = texRtFbp;
     dc->texCacheSlot = texSlot;
     dc->uniform3dIdx = uIdx;
+    s_ActiveZbp = s->zbp;
+    s_ActiveZpsm = s->zpsm;
 }
 
 static void hwDrawPrims(const GsState *states, u32 stateCount, const u32 (*palettes)[256], u32 paletteCount, const GsPrim *prims, u32 count)
@@ -2636,6 +2744,44 @@ static void hwWritten(const FfxBlockWrite *blocks, u32 count)
                 s_RTs[r].drawn = 0;
                 s_RTs[r].cpuDirty = 1;
                 s_RTs[r].hasAlpha = 0;
+            }
+        }
+        /* Mid-frame CPU/GIF write to a depth buffer (e.g. op_zbuf_fill(0) in Delta Attack,
+         * Magus Sisters summon, Scan, etc.): record a depth clear at this exact point in s_Draws. */
+        u32 matchedZbp = ~0u;
+        for (int d = 0; d < MAX_DEPTHS; d++) {
+            if (s_Depths[d].valid && s_Depths[d].zbp / 32u == page) {
+                matchedZbp = s_Depths[d].zbp;
+                break;
+            }
+        }
+        if (matchedZbp == ~0u && s_DrawCount > 0 && s_ActiveZbp / 32u == page) {
+            matchedZbp = s_ActiveZbp;
+        }
+        if (matchedZbp != ~0u) {
+            u32 word = gsMemory[blocks[i].block * 64];
+            float clearZ = s_ActiveZpsm == PSMZ32 ? (float)word * (1.0f / 4294967295.0f)
+                         : s_ActiveZpsm == PSMZ24 ? (float)(word & 0x00FFFFFFu) * (1.0f / 16777215.0f)
+                         : (float)(word & 0xFFFFu) * (1.0f / 65535.0f);
+            if (s_DrawCount > 0) {
+                if (s_Draws[s_DrawCount - 1].isDepthClear && s_Draws[s_DrawCount - 1].zbp == matchedZbp) {
+                    s_Draws[s_DrawCount - 1].fixAlpha = clearZ;
+                } else {
+                    s_Draws = growArray(s_Draws, &s_DrawRoom, s_DrawCount + 1, sizeof(*s_Draws));
+                    HwDrawCall *dc = &s_Draws[s_DrawCount++];
+                    memset(dc, 0, sizeof(*dc));
+                    dc->zbp = matchedZbp;
+                    dc->fixAlpha = clearZ;
+                    dc->isDepthClear = 1;
+                    dc->texCacheSlot = ~0u;
+                }
+            } else {
+                for (int d = 0; d < MAX_DEPTHS; d++) {
+                    if (s_Depths[d].valid && s_Depths[d].zbp == matchedZbp) {
+                        s_Depths[d].cleared = 0;
+                        s_Depths[d].clearDepth = clearZ;
+                    }
+                }
             }
         }
     }
