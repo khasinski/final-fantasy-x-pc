@@ -270,6 +270,62 @@ def test_cutscene_skip_closes_subtitles(ffx, disc, tmp):
     print("PASS: cutscene skip closes voice subtitles & clears screen effects (Besaid 'Whoa-ho!')")
 
 
+def test_besaid_departure_cutscene_skip(ffx, disc, tmp):
+    """Besaid departure (event 19, Yuna waving goodbye) keeps Sg_GetPlayer() non-null while
+    disabling menu & minimap. Cutscene skip must stay active through the scene into S.S. Liki (event 301)."""
+    card = tmp / "card_dep"
+    card.mkdir()
+    jetty = (HERE / "jetty.pad").read_text()
+    lines = ["1400 4 START", "1570 4 DOWN", "1610 4 CROSS EVERY=60 UNTIL=2020"]
+    for l in jetty.splitlines():
+        if l.startswith("#") or not l.strip():
+            continue
+        v = int(l.split()[0])
+        if 2300 <= v <= 5950:
+            lines.append(l)
+    lines.append("4400 30 START SELECT")
+    pad = tmp / "besaid_dep_skip.pad"
+    pad.write_text("\n".join(lines) + "\n")
+    port = 19968
+    p = subprocess.Popen([
+        ffx, "--disc", disc, "--card", str(card), "--renderer", "null", "--sound", "null",
+        "--clock", "20260101120000", "--cutscene-skip", "--probe", "event:19", "--probe-at", "2050",
+        "--pad", str(pad), "--atel-debug", "--atel-debug-port", str(port), "--hang", "30"
+    ], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    s = connect_dbg(port)
+    for _ in range(200):
+        st = rpc(s, {"cmd": "status"})
+        if st.get("event_id") == 19:
+            break
+        time.sleep(0.05)
+    assert st.get("event_id") == 19, f"did not reach event 19 (got {st})"
+    rpc(s, {"cmd": "setvar", "bank": "save", "index": 0, "width": 2, "value": 245})
+    rpc(s, {"cmd": "jump", "event_id": 19, "entry": 0})
+    for _ in range(400):
+        st = rpc(s, {"cmd": "status"})
+        if st.get("event_id") == 301 and st.get("vsync", 0) >= 5200:
+            break
+        time.sleep(0.05)
+    end_ev = st.get("event_id")
+    rpc(s, {"cmd": "stop_game"})
+    s.close()
+    _, err = p.communicate(timeout=20)
+    assert p.returncode == 0, f"Besaid departure skip failed (rc={p.returncode}):\n{err[-1000:]}"
+    assert "Goodbye." in err, f"expected Besaid departure 'Goodbye.' line:\n{err[-1000:]}"
+    assert end_ev == 301, f"cutscene skip did not advance past Besaid departure into event 301 (got {end_ev}):\n{err[-1000:]}"
+    active_v = finished_v = None
+    for line in err.splitlines():
+        if "cutscene skip: active" in line and active_v is None:
+            active_v = int(line.split("]")[0].split()[-1])
+        elif "cutscene skip: finished" in line and active_v is not None and finished_v is None:
+            finished_v = int(line.split("]")[0].split()[-1])
+    assert active_v is not None, f"cutscene skip never activated:\n{err[-1000:]}"
+    assert finished_v is None or (finished_v - active_v) >= 200, (
+        f"cutscene skip stopped immediately during Besaid departure ({active_v} -> {finished_v})"
+    )
+    print(f"PASS: Besaid departure cutscene skip stays active ({active_v} -> {finished_v}, reached event {end_ev})")
+
+
 def main():
     if len(sys.argv) < 2:
         print("usage: test_features_runtime.py <ffx_binary>", file=sys.stderr)
@@ -281,6 +337,7 @@ def main():
         test_boot_preserves_autosave(ffx, disc, tmp)
         test_soft_reset_with_cutscene_skip(ffx, disc, tmp)
         test_cutscene_skip_closes_subtitles(ffx, disc, tmp)
+        test_besaid_departure_cutscene_skip(ffx, disc, tmp)
         test_load_save_quicksave_quickload_autosave(ffx, disc, tmp)
         test_new_game_cutscene_skip_and_autosave(ffx, disc, tmp)
 

@@ -8,6 +8,7 @@
 #include "ffx/funcs_menu.h"
 #include "ffx/chr_cmd.h"
 #include "ffx/atel_chr_cmd.h"
+#include "ffx/atel_actor_table.h"
 #include "ffx/host_hooks.h"
 #include "game_libc_end.h"
 #include "ee_hw.h"
@@ -141,13 +142,16 @@ void ffxWatchGame(void)
     change("menu mode", &menu, g_TkMenuMainMode);
     {
         int inMenu = g_TkMenuMainActiveMask != 0;
+        int playerControlled = (movie == 0 && Sg_GetPlayer() != 0 &&
+                                (!g_AtelCurCtrlWork ||
+                                 (g_AtelCurCtrlWork->flags.u & (ATEL_CTRL_HYOUKA_MENU | ATEL_CTRL_BLITZ_MAP)) != 0));
 
         ffxCrashEventId = save->location.eventId;
         ffxCrashMapId = save->location.map;
         ffxCrashBattleStatus = battle;
         ffxCrashMovieMode = movie;
         ffxCrashMenuMode = inMenu ? g_TkMenuMainMode : 0;
-        ffxCutsceneSkipUpdate(save->location.eventId, battle == 1, inMenu, Sg_GetPlayer() != 0);
+        ffxCutsceneSkipUpdate(save->location.eventId, battle == 1, inMenu, playerControlled);
         ffxAutosaveUpdate(save->location.eventId, save->location.map, battle == 1, movie != 0, inMenu);
         ffxQuickSaveUpdate(save->location.eventId, save->location.map, battle == 1, movie != 0, inMenu);
         ffxSaveSphereUpdate(save->location.eventId, save->location.map, battle == 1, movie != 0, inMenu);
