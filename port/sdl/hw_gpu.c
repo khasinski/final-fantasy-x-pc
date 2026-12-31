@@ -417,6 +417,7 @@ static HwRT s_RTs[MAX_RTS];
 static HwDepth s_Depths[MAX_DEPTHS];
 static GsPages s_DrawnPages;
 static GsPages s_CpuDirtyPages;
+static GsPages s_HighWrittenPages; /* bits 24..31 were written after the last draw with alpha: textures lie there, a readback must keep them */
 static u64 s_RtDrawnPageMask[GS_PAGES / 64]; /* bit (fbp/32) set immediately in hwDrawVertices for same-frame RTT */
 static s16 s_PageOwner[GS_PAGES]; /* index into s_RTs[] that last drew into each GS page, or -1 */
 
@@ -1923,6 +1924,7 @@ static void hwOpenOnMain(void *arg)
     ensureSamplers();
     memset(&s_DrawnPages, 0, sizeof(s_DrawnPages));
     memset(&s_CpuDirtyPages, 0, sizeof(s_CpuDirtyPages));
+    memset(&s_HighWrittenPages, 0, sizeof(s_HighWrittenPages));
     memset(s_RtDrawnPageMask, 0, sizeof(s_RtDrawnPageMask));
     memset(s_PageOwner, -1, sizeof(s_PageOwner));
     for (int i = 0; i < MAX_RTS; i++) {
@@ -1981,6 +1983,9 @@ static void markDrawn(const GsState *s, const GsWindow *win)
     for (int i = 0; i < GS_PAGES / 64; i++) {
         s_DrawnPages.bits[i] |= framePages.bits[i];
         s_CpuDirtyPages.bits[i] &= ~framePages.bits[i];
+        if (s->fpsm == PSMCT32 && (s->fbmsk >> 24) != 0xFFu) {
+            s_HighWrittenPages.bits[i] &= ~framePages.bits[i];
+        }
     }
     if (s->fbp / 32u < GS_PAGES) {
         u32 fp = s->fbp / 32u;
@@ -2588,6 +2593,7 @@ static void hwWritten(const FfxBlockWrite *blocks, u32 count)
          * Invalidate the texture cache via s_PageGen, but keep GPU RGB render targets live
          * so stale gsMemory (e.g. from an earlier hwRead during pause/menu) is not displayed. */
         if (!touchesRgb) {
+            s_HighWrittenPages.bits[page / 64] |= bit;
             continue;
         }
         s_CpuDirtyPages.bits[page / 64] |= bit;
@@ -2715,7 +2721,8 @@ static void hwReadRtPages(SDL_GPUDevice *dev, int idx, const GsPages *rtPages, i
                     u32 a = (val & 0x80000000u) ? 0x8000u : 0u;
                     val = r | (g << 5) | (b << 10) | a;
                 }
-                gsWritePixel(psm, rt->fbp, rt->fbw, x, y, val);
+                gsWritePixel(psm == PSMCT32 && (s_HighWrittenPages.bits[page / 64] >> (page % 64) & 1ull) ? PSMCT24 : psm,
+                             rt->fbp, rt->fbw, x, y, val);
             }
         }
         SDL_UnmapGPUTransferBuffer(dev, s_ReadTb);
