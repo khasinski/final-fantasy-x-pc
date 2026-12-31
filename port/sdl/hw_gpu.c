@@ -704,6 +704,40 @@ static HwRT *findRT(u32 fbp, u32 fbw)
     return NULL;
 }
 
+/* Resolve an RT that either matches fbp directly or owns fbp as a horizontal sub-slice
+ * (same fbw, page-row aligned offset yOff strictly inside parent->lh, e.g. 0x1E80 inside 0x1E00). */
+static HwRT *findRTSub(u32 fbp, u32 fbw, u32 *outYOff)
+{
+    *outYOff = 0;
+    HwRT *rt = findRT(fbp, fbw);
+    if (rt) {
+        return rt;
+    }
+    if ((fbp % 32u) == 0) {
+        u32 page = fbp / 32u;
+        if (page < GS_PAGES) {
+            int owner = s_PageOwner[page];
+            if (owner >= 0 && owner < MAX_RTS) {
+                HwRT *p = &s_RTs[owner];
+                if (p->valid && p->drawn && p->tex && p->scale == gsScale &&
+                    fbp > p->fbp && (!fbw || p->fbw == fbw) && p->fbw > 0) {
+                    u32 rowBlocks = p->fbw * 32u;
+                    u32 diff = fbp - p->fbp;
+                    if ((diff % rowBlocks) == 0) {
+                        u32 pageH = (p->fpsm == PSMCT16 || p->fpsm == PSMCT16S) ? 64u : 32u;
+                        u32 yOff = (diff / rowBlocks) * pageH;
+                        if (yOff < p->lh) {
+                            *outYOff = yOff;
+                            return p;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return NULL;
+}
+
 static u32 rtPageCount(const HwRT *rt)
 {
     u32 pw = rt->fbw ? rt->fbw : 8;
@@ -1645,6 +1679,7 @@ static void hwRecord(SDL_GPUCommandBuffer *commands)
     SDL_Rect ownerSc = { -1, -1, -1, -1 };
     u32 ownerPsm = ~0u;
     int curRtIdx = -1;
+    u32 curRtYOff = 0;
 
     for (u32 i = 0; i < s_DrawCount; i++) {
         const HwDrawCall *dc = &s_Draws[i];
@@ -1687,7 +1722,12 @@ static void hwRecord(SDL_GPUCommandBuffer *commands)
                     needH = (u32)dj->scY1;
                 }
             }
-            curRt = getOrCreateRT(commands, dc->fbp, dc->fbw, needH);
+            u32 rtYOff = 0;
+            curRt = findRTSub(dc->fbp, dc->fbw, &rtYOff);
+            if (!curRt || rtYOff == 0) {
+                curRt = getOrCreateRT(commands, dc->fbp, dc->fbw, needH);
+                rtYOff = 0;
+            }
             HwDepth *depth = curRt ? getOrCreateDepth(dc->zbp, curRt->lw, curRt->lh) : NULL;
             if (!curRt || !depth) {
                 curFbp = ~0u;
@@ -1840,13 +1880,15 @@ static void hwRecord(SDL_GPUCommandBuffer *commands)
 
             pass = SDL_BeginGPURenderPass(commands, &colorTarget, 1, &depthTarget);
             s_HwStats.passes++;
-            SDL_GPUViewport vp = { 0, 0, (float)(curRt->lw * (u32)gsScale), (float)(curRt->lh * (u32)gsScale), 0.0f, 1.0f };
+            u32 subH = curRt->lh - rtYOff;
+            SDL_GPUViewport vp = { 0, (float)(rtYOff * (u32)gsScale), (float)(curRt->lw * (u32)gsScale), (float)(subH * (u32)gsScale), 0.0f, 1.0f };
             SDL_SetGPUViewport(pass, &vp);
 
             curFbp = dc->fbp;
             curFbw = dc->fbw;
             curZbp = dc->zbp;
             curRtIdx = (int)(curRt - s_RTs);
+            curRtYOff = rtYOff;
             curPipeKey = ~0u;
             curFixAlpha = -1.0f;
             curScissor = (SDL_Rect){ -1, -1, -1, -1 };
@@ -1859,7 +1901,8 @@ static void hwRecord(SDL_GPUCommandBuffer *commands)
             SDL_GPUBufferBinding vb = { .buffer = dc->is3d ? s_StaticVb : s_VertBuffer, .offset = 0 };
             SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
             if (!dc->is3d) {
-                float vpUniform[4] = { 2.0f / (float)curRt->lw, 2.0f / (float)curRt->lh, 0.0f, 0.0f };
+                u32 subH = curRt->lh - curRtYOff;
+                float vpUniform[4] = { 2.0f / (float)curRt->lw, 2.0f / (float)subH, 0.0f, 0.0f };
                 SDL_PushGPUVertexUniformData(commands, 0, vpUniform, sizeof(vpUniform));
             }
             curIs3d = (int)dc->is3d;
@@ -1874,8 +1917,8 @@ static void hwRecord(SDL_GPUCommandBuffer *commands)
             curFixAlpha = dc->fixAlpha;
         }
 
-        int sx0 = dc->scX0 * gsScale, sy0 = dc->scY0 * gsScale;
-        int sx1 = dc->scX1 * gsScale, sy1 = dc->scY1 * gsScale;
+        int sx0 = dc->scX0 * gsScale, sy0 = (dc->scY0 + (int)curRtYOff) * gsScale;
+        int sx1 = dc->scX1 * gsScale, sy1 = (dc->scY1 + (int)curRtYOff) * gsScale;
         int maxW = (int)(curRt->lw * (u32)gsScale), maxH = (int)(curRt->lh * (u32)gsScale);
         if (sx0 < 0) sx0 = 0;
         if (sy0 < 0) sy0 = 0;
@@ -1891,9 +1934,11 @@ static void hwRecord(SDL_GPUCommandBuffer *commands)
                 curRt->hasAlpha = 1;
             }
             int lx0 = dc->scX0 < 0 ? 0 : dc->scX0;
-            int ly0 = dc->scY0 < 0 ? 0 : dc->scY0;
+            int ly0 = dc->scY0 + (int)curRtYOff;
+            if (ly0 < 0) ly0 = 0;
             int lx1 = dc->scX1 > (int)curRt->lw ? (int)curRt->lw : dc->scX1;
-            int ly1 = dc->scY1 > (int)curRt->lh ? (int)curRt->lh : dc->scY1;
+            int ly1 = dc->scY1 + (int)curRtYOff;
+            if (ly1 > (int)curRt->lh) ly1 = (int)curRt->lh;
             if (lx1 > lx0 && ly1 > ly0 &&
                 (curRt != ownerRt || lx0 != ownerSc.x || ly0 != ownerSc.y ||
                  (lx1 - lx0) != ownerSc.w || (ly1 - ly0) != ownerSc.h || dc->fpsm != ownerPsm)) {
@@ -1920,6 +1965,8 @@ static void hwRecord(SDL_GPUCommandBuffer *commands)
 
         SDL_GPUTexture *tex = s_WhiteTex;
         float texW = dc->texW, texH = dc->texH;
+        u32 fragFlagsZ = dc->fragFlagsZ;
+        float minu = dc->minu, maxu = dc->maxu, minv = dc->minv, maxv = dc->maxv;
         if (dc->gsFlags & GS_TEXTURE) {
             if (dc->texIsRt == 2) {
                 if (s_PauseSnapTex && s_PauseSnapScale == gsScale) {
@@ -1933,11 +1980,38 @@ static void hwRecord(SDL_GPUCommandBuffer *commands)
                     texW = (float)curRt->lw;
                     texH = (float)curRt->lh;
                 } else {
-                    HwRT *srcRt = findRT(dc->texRtFbp, 0);
+                    u32 srcYOff = 0;
+                    HwRT *srcRt = findRTSub(dc->texRtFbp, 0, &srcYOff);
                     if (srcRt && srcRt->tex && srcRt->drawn && srcRt->scale == gsScale) {
                         tex = srcRt->tex;
                         texW = (float)srcRt->lw;
                         texH = (float)srcRt->lh;
+                        if (srcYOff > 0 || (u32)dc->texH < srcRt->lh) {
+                            u32 wmt = (fragFlagsZ >> 2u) & 3u;
+                            u32 th = (u32)dc->texH;
+                            if (wmt == 0u && th > 0 && (th & (th - 1u)) == 0 && (srcYOff & (th - 1u)) == 0) {
+                                fragFlagsZ = (fragFlagsZ & ~(3u << 2u)) | (3u << 2u);
+                                minv = (float)(th - 1u);
+                                maxv = (float)srcYOff;
+                            } else if (wmt == 1u && th > 0) {
+                                fragFlagsZ = (fragFlagsZ & ~(3u << 2u)) | (2u << 2u);
+                                minv = (float)srcYOff;
+                                maxv = (float)(srcYOff + th - 1u);
+                            }
+                        }
+                        if ((u32)dc->texW < srcRt->lw) {
+                            u32 wms = fragFlagsZ & 3u;
+                            u32 tw = (u32)dc->texW;
+                            if (wms == 0u && tw > 0 && (tw & (tw - 1u)) == 0) {
+                                fragFlagsZ = (fragFlagsZ & ~3u) | 3u;
+                                minu = (float)(tw - 1u);
+                                maxu = 0.0f;
+                            } else if (wms == 1u && tw > 0) {
+                                fragFlagsZ = (fragFlagsZ & ~3u) | 2u;
+                                minu = 0.0f;
+                                maxu = (float)(tw - 1u);
+                            }
+                        }
                     }
                 }
             } else if (dc->texCacheSlot != ~0u && s_TexCache[dc->texCacheSlot].gpuTex) {
@@ -1991,9 +2065,9 @@ static void hwRecord(SDL_GPUCommandBuffer *commands)
             float texSize[4];
             float texClamp[4];
         } fu = {
-            .flags = { dc->gsFlags, dc->fragFlagsY, dc->fragFlagsZ | (dc->texIsRt == 1 ? 128u : 0u), (dc->fogcol & 0xFFFFFFu) | fixByte << 24 },
+            .flags = { dc->gsFlags, dc->fragFlagsY, fragFlagsZ | (dc->texIsRt == 1 ? 128u : 0u), (dc->fogcol & 0xFFFFFFu) | fixByte << 24 },
             .texSize = { texW, texH, texW > 0.0f ? 1.0f / texW : 1.0f, texH > 0.0f ? 1.0f / texH : 1.0f },
-            .texClamp = { dc->minu, dc->maxu, dc->minv, dc->maxv },
+            .texClamp = { minu, maxu, minv, maxv },
         };
         /* Exact PS2 AFAIL=FB_ONLY (afail==1) with depth write: two-pass so translucent hair/fur edges
          * do NOT pollute the depth buffer and punch holes through underlying hair/fur layers. */
