@@ -141,10 +141,12 @@ void ffxWatchGame(void)
     change("movie mode", &movie, g_MovieMode);
     change("menu mode", &menu, g_TkMenuMainMode);
     {
+        extern int MsCameraGetNum(int);
         int inMenu = g_TkMenuMainActiveMask != 0;
         int playerControlled = (movie == 0 && Sg_GetPlayer() != 0 &&
                                 (!g_AtelCurCtrlWork ||
-                                 (g_AtelCurCtrlWork->flags.u & (ATEL_CTRL_HYOUKA_MENU | ATEL_CTRL_BLITZ_MAP)) != 0));
+                                 (g_AtelCurCtrlWork->flags.u & (ATEL_CTRL_HYOUKA_MENU | ATEL_CTRL_BLITZ_MAP)) != 0 ||
+                                 MsCameraGetNum(0) == 1));
 
         ffxCrashEventId = save->location.eventId;
         ffxCrashMapId = save->location.map;

@@ -326,6 +326,30 @@ def test_besaid_departure_cutscene_skip(ffx, disc, tmp):
     print(f"PASS: Besaid departure cutscene skip stays active ({active_v} -> {finished_v}, reached event {end_ev})")
 
 
+def test_walkable_without_menu_stops_cutscene_skip(ffx, disc, tmp):
+    """Event 381 (Yuna's sphere) lets the player walk while menu & minimap are disabled;
+    cutscene skip must finish immediately instead of staying active during normal walking."""
+    card = tmp / "card_381"
+    card.mkdir()
+    pad = tmp / "ev381_skip.pad"
+    pad.write_text(
+        "1400 4 START\n"
+        "1570 4 DOWN\n"
+        "1610 4 CROSS EVERY=60 UNTIL=1820\n"
+        "2300 45 START SELECT\n"
+    )
+    r = subprocess.run([
+        ffx, "--disc", disc, "--card", str(card), "--renderer", "null", "--sound", "null",
+        "--clock", "20260101120000", "--cutscene-skip", "--probe", "event:381", "--probe-at", "1850",
+        "--pad", str(pad), "--vsyncs", "2560", "--hang", "30"
+    ], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, f"event 381 skip run failed:\n{r.stderr[-1000:]}"
+    skips = [l.split("cutscene skip: ")[1] for l in r.stderr.splitlines() if "cutscene skip: " in l]
+    assert skips and skips[0].startswith("active"), f"expected skip activation in event 381, got {skips}"
+    assert skips[-1].startswith("finished"), f"cutscene skip stayed active while walking in event 381: {skips}"
+    print(f"PASS: event 381 walkable scene without menu/minimap finishes cutscene skip ({skips})")
+
+
 def main():
     if len(sys.argv) < 2:
         print("usage: test_features_runtime.py <ffx_binary>", file=sys.stderr)
@@ -338,6 +362,7 @@ def main():
         test_soft_reset_with_cutscene_skip(ffx, disc, tmp)
         test_cutscene_skip_closes_subtitles(ffx, disc, tmp)
         test_besaid_departure_cutscene_skip(ffx, disc, tmp)
+        test_walkable_without_menu_stops_cutscene_skip(ffx, disc, tmp)
         test_load_save_quicksave_quickload_autosave(ffx, disc, tmp)
         test_new_game_cutscene_skip_and_autosave(ffx, disc, tmp)
 
