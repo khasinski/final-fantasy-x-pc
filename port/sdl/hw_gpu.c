@@ -2456,12 +2456,14 @@ static void hwDrawVertices(const GsState *s, u32 stateGen, const u32 *palette, u
         HwVertex a, b;
         MAKE_V(a, v[0], v[1]);
         MAKE_V(b, v[1], v[1]);
-        /* Match PS2 GS sprite rasterization (ceil16 in gs_setup.c): sprites with -0.5..511.5
-         * coordinates cover integer pixels 0..511; without snapping, top-left fill drops x=511/y=415. */
-        a.x = ceilf(a.x);
-        a.y = ceilf(a.y);
-        b.x = ceilf(b.x);
-        b.y = ceilf(b.y);
+        /* The GS rounds the edges of a sprite up (ceil16 in gs_setup.c). One over the whole window from -0.5 to 511.5 fills
+         * 0..511; at a higher resolution half a pixel at the right and the bottom would keep an old picture, so such a sprite is
+         * rounded to whole pixels of the PS2. Everything else keeps the finer place, or letters and windows would move. */
+        float unit = b.x - a.x >= (float)(win->x1 - win->x0) - 1.0f && b.y - a.y >= (float)(win->y1 - win->y0) - 1.0f ? 1.0f : (float)gsScale;
+        a.x = ceilf(a.x * unit) / unit;
+        a.y = ceilf(a.y * unit) / unit;
+        b.x = ceilf(b.x * unit) / unit;
+        b.y = ceilf(b.y * unit) / unit;
         if (ffxPauseSnapStrip >= 0 && ffxPauseSnapStrip < 13 &&
             s_PauseSnapValid && s_PauseSnapScale == gsScale && gsScale > 1 && (s->flags & GS_TEXTURE)) {
             a.u = 0.0f;
