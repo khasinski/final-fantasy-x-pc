@@ -773,6 +773,11 @@ void Sg_MainLoop(void)
             if (g_SgEnableDrawMap != 0 && g_SgResource9 != 0) {
                 yiScreff_entryIfEnabled();
             }
+            if (MsBattleGetStatus() == 1) {
+                /* Battle effect-only shots (e.g. Yojimbo, Bahamut, Magus Sisters) draw 3D
+                 * effects via GIF without VIF1 map/chr geometry; keep widescreen active. */
+                ffxWidePainted();
+            }
             ffxWidePart(FFX_WIDE_WINDOWS);
             AtelDrawSemiTrans_thunk();
             if (g_SgEnableDrawMenu != 0) {
