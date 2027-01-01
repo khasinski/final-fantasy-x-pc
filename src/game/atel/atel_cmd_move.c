@@ -231,7 +231,7 @@ float Native_00f4_AngleToPoint(Actor *a, AtelOpState *op, ScriptCtx *ctx) {
         z > -10.0f && z < 30.0f && x > -20.0f && x < 20.0f) {
         SaveData *sd = TkGetSaveEventAddress();
         if (sd && sd->location.eventId == 206) {
-            return -1.75f;
+            return -1.86f; /* atan2(28.1 - 92.0, 188.4 - 207.5): to path bend */
         }
     }
     return Math_Atan2XZ(st->x, st->z, z, x);
