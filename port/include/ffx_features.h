@@ -43,6 +43,7 @@ typedef struct FfxFeatures {
     int fixMiscBugs;        /* TOBtlDrawStatusWin, Sg_EventjumpInit, yiPalette_Update, MsScaleAboutPoint */
     int fixWidescreenChr;   /* widen character clip frustum & screen bounds in 16:9 / 21:9 */
     int fixFpuClamp;        /* EE-safe NaN/Inf/div-by-zero guards in cloth, polar math & geometry */
+    int fixAuronPonytail;   /* c045 M3 Parts 2..5: shift ponytail UVs onto black hair strip */
 } FfxFeatures;
 
 /* Bitmask of features explicitly set on the command line (so CLI overrides settings.ini). */

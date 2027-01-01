@@ -49,6 +49,7 @@ void sdlFeaturesSync(void)
     ffxFeatures.fixMiscBugs = sdlSettings.fixMiscBugs;
     ffxFeatures.fixWidescreenChr = sdlSettings.fixWidescreenChr;
     ffxFeatures.fixFpuClamp = sdlSettings.fixFpuClamp;
+    ffxFeatures.fixAuronPonytail = sdlSettings.fixAuronPonytail;
     ffxDebugFlags.engineDebug = sdlSettings.dbgEngineDebug;
     ffxDebugFlags.effectDebug = sdlSettings.dbgEffectDebug;
     ffxDebugFlags.menuDebugHud = sdlSettings.dbgMenuDebugHud;
@@ -197,6 +198,7 @@ void sdlSettingsStart(int interactive)
         sdlSettings.fixMiscBugs = ffxFeatures.fixMiscBugs;
         sdlSettings.fixWidescreenChr = ffxFeatures.fixWidescreenChr;
         sdlSettings.fixFpuClamp = ffxFeatures.fixFpuClamp;
+        sdlSettings.fixAuronPonytail = ffxFeatures.fixAuronPonytail;
     }
     if (ffxCliFeatureMask & FFX_CLI_FIX_WIDESCREEN_CHR) {
         sdlSettings.fixWidescreenChr = ffxFeatures.fixWidescreenChr;

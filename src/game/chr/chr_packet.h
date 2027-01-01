@@ -22,6 +22,7 @@ extern V2Vec4 g_ChrPacketShadowClipMatrix[4];
 extern V2Vec4 g_ChrPacketShadowScreenMatrix[4];
 
 void Ch_DrawModel(ChrEnt *arg);
+void Ch_PacketSetAuronPonytailFix(int on);
 QwPkt *Ch_PacketAppendFlush(QwPkt *pkt);
 QwPkt *Ch_TextureUploadPktWrite(QwPkt *pkt, ChrTextureUpload *t);
 QwPkt *Ch_TextureSendSpecular(QwPkt *pkt);

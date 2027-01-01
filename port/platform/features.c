@@ -59,6 +59,7 @@ void ffxFeaturesSetBugfixes(int on)
     ffxFeatures.fixMiscBugs = v;
     ffxFeatures.fixWidescreenChr = v;
     ffxFeatures.fixFpuClamp = v;
+    ffxFeatures.fixAuronPonytail = v;
 }
 
 int ffxFeaturesParseEncounters(const char *text)

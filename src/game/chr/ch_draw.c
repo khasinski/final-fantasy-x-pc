@@ -966,7 +966,17 @@ void Ch_DrawSetPacketParams(Chr *chr, void *unused)
                 sceVu0MulMatrix(g_ChrPacketShadowScreenMatrix, g_ChrWorldToScreen, mat40);
                 sceVu0MulMatrix(g_ChrPacketShadowClipMatrix, mat140, mat40);
             }
-            Ch_DrawModel(ent);
+            if (ffxFeatures.fixAuronPonytail && chr->id == 45 && chr->hdr->modelCount == 5 &&
+                i == 3 && ent->data->vertexCount == 140 && ent->data->partCount == 6 &&
+                ent->data->groupCount == 1 && chr->textureLinkCount == 2 &&
+                chr->textureLinks && chr->textureLinks[1].width == 512 &&
+                chr->textureLinks[1].height == 256) {
+                Ch_PacketSetAuronPonytailFix(1);
+                Ch_DrawModel(ent);
+                Ch_PacketSetAuronPonytailFix(0);
+            } else {
+                Ch_DrawModel(ent);
+            }
         }
     }
 }
