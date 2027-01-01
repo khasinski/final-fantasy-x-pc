@@ -1125,6 +1125,19 @@ void Ch_PLightCalc(Chr *chr);
 void *Ch_DrawBuildSetupPacket(void *p);
 void qsort(void *base, LIBC_SIZE(s32) nmemb, LIBC_SIZE(s32) size, s32 (*compar)(Chr **, Chr **));
 
+/* The ending leaves Auron's sword in the air after the script hides Auron (bugfix option). */
+static int hiddenWeapon(const Chr *p)
+{
+    SaveData *sd;
+
+    if (!ffxFeatures.fixHiddenWeapon || p->id < 0x4000 || p->id >= 0x5000 || !p->bindTarget || !p->bindTarget->active ||
+        !(p->bindTarget->hideFlags & CHR_HIDE_EVENT) || p->bindTarget->id != 103) {
+        return 0;
+    }
+    sd = TkGetSaveEventAddress();
+    return sd && sd->location.eventId == 325;
+}
+
 void Ch_DrawMain(void)
 {
     u32 timer;
@@ -1167,13 +1180,8 @@ void Ch_DrawMain(void)
             if (p->hideFlags != 0) {
                 continue;
             }
-            if (ffxFeatures.fixHiddenWeapon && p->bindTarget && p->bindTarget->active &&
-                (p->bindTarget->hideFlags & CHR_HIDE_EVENT) &&
-                p->bindTarget->id == 103 && p->id >= 0x4000 && p->id < 0x5000) {
-                SaveData *sd = TkGetSaveEventAddress();
-                if (sd && sd->location.eventId == 325) {
-                    continue;
-                }
+            if (hiddenWeapon(p)) {
+                continue;
             }
             if (FLAGS_BIT(p, CHR_FLAG_SKINNED)) {
                 continue;
@@ -1202,13 +1210,8 @@ void Ch_DrawMain(void)
             if (p->hideFlags != 0) {
                 continue;
             }
-            if (ffxFeatures.fixHiddenWeapon && p->bindTarget && p->bindTarget->active &&
-                (p->bindTarget->hideFlags & CHR_HIDE_EVENT) &&
-                p->bindTarget->id == 103 && p->id >= 0x4000 && p->id < 0x5000) {
-                SaveData *sd = TkGetSaveEventAddress();
-                if (sd && sd->location.eventId == 325) {
-                    continue;
-                }
+            if (hiddenWeapon(p)) {
+                continue;
             }
             Ch_DrawIcons(p);
             p->lastDrawPosition = p->position;
@@ -1224,13 +1227,8 @@ void Ch_DrawMain(void)
             if (p->hideFlags != 0) {
                 continue;
             }
-            if (ffxFeatures.fixHiddenWeapon && p->bindTarget && p->bindTarget->active &&
-                (p->bindTarget->hideFlags & CHR_HIDE_EVENT) &&
-                p->bindTarget->id == 103 && p->id >= 0x4000 && p->id < 0x5000) {
-                SaveData *sd = TkGetSaveEventAddress();
-                if (sd && sd->location.eventId == 325) {
-                    continue;
-                }
+            if (hiddenWeapon(p)) {
+                continue;
             }
             if ((s32)((u64)p->flags.raw >> CHR_FLAG_PACKET_FREED) & 1) {
                 continue;
