@@ -63,6 +63,7 @@ void ffxFeaturesSetBugfixes(int on)
     ffxFeatures.fixHiddenWeapon = v;
     ffxFeatures.fixSeymourWedding = v;
     ffxFeatures.fixKimahriPoint = v;
+    ffxFeatures.fixKimahriHair = v;
 }
 
 int ffxFeaturesParseEncounters(const char *text)

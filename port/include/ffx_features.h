@@ -47,6 +47,7 @@ typedef struct FfxFeatures {
     int fixHiddenWeapon;    /* event 325: hide Auron's bound weapon when Auron is event-hidden */
     int fixSeymourWedding;  /* c122 + c044 remap: keep high-poly jaw & fingers in rest pose */
     int fixKimahriPoint;    /* event 206: point Kimahri along the crystal path toward Yuna */
+    int fixKimahriHair;     /* c004 M0 Part 10: hide two stray hair spike triangles (v=1379..1390) */
 } FfxFeatures;
 
 /* Bitmask of features explicitly set on the command line (so CLI overrides settings.ini). */

@@ -53,6 +53,7 @@ void sdlFeaturesSync(void)
     ffxFeatures.fixHiddenWeapon = sdlSettings.fixHiddenWeapon;
     ffxFeatures.fixSeymourWedding = sdlSettings.fixSeymourWedding;
     ffxFeatures.fixKimahriPoint = sdlSettings.fixKimahriPoint;
+    ffxFeatures.fixKimahriHair = sdlSettings.fixKimahriHair;
     ffxDebugFlags.engineDebug = sdlSettings.dbgEngineDebug;
     ffxDebugFlags.effectDebug = sdlSettings.dbgEffectDebug;
     ffxDebugFlags.menuDebugHud = sdlSettings.dbgMenuDebugHud;
@@ -205,6 +206,7 @@ void sdlSettingsStart(int interactive)
         sdlSettings.fixHiddenWeapon = ffxFeatures.fixHiddenWeapon;
         sdlSettings.fixSeymourWedding = ffxFeatures.fixSeymourWedding;
         sdlSettings.fixKimahriPoint = ffxFeatures.fixKimahriPoint;
+        sdlSettings.fixKimahriHair = ffxFeatures.fixKimahriHair;
     }
     if (ffxCliFeatureMask & FFX_CLI_FIX_WIDESCREEN_CHR) {
         sdlSettings.fixWidescreenChr = ffxFeatures.fixWidescreenChr;

@@ -974,6 +974,11 @@ void Ch_DrawSetPacketParams(Chr *chr, void *unused)
                 Ch_PacketSetAuronPonytailFix(1);
                 Ch_DrawModel(ent);
                 Ch_PacketSetAuronPonytailFix(0);
+            } else if (ffxFeatures.fixKimahriHair && chr->id == 4 && chr->hdr->modelCount == 1 &&
+                       i == 0 && ent->data->vertexCount == 1647 && ent->data->partCount == 67) {
+                Ch_PacketSetKimahriHairFix(1);
+                Ch_DrawModel(ent);
+                Ch_PacketSetKimahriHairFix(0);
             } else {
                 Ch_DrawModel(ent);
             }
