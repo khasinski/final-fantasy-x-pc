@@ -45,6 +45,7 @@ typedef struct FfxFeatures {
     int fixFpuClamp;        /* EE-safe NaN/Inf/div-by-zero guards in cloth, polar math & geometry */
     int fixAuronPonytail;   /* c045 M3 Parts 2..5: shift ponytail UVs onto black hair strip */
     int fixHiddenWeapon;    /* event 325: hide Auron's bound weapon when Auron is event-hidden */
+    int fixSeymourWedding;  /* c122 + c044 remap: keep high-poly jaw & fingers in rest pose */
 } FfxFeatures;
 
 /* Bitmask of features explicitly set on the command line (so CLI overrides settings.ini). */

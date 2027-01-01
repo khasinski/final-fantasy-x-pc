@@ -51,6 +51,7 @@ void sdlFeaturesSync(void)
     ffxFeatures.fixFpuClamp = sdlSettings.fixFpuClamp;
     ffxFeatures.fixAuronPonytail = sdlSettings.fixAuronPonytail;
     ffxFeatures.fixHiddenWeapon = sdlSettings.fixHiddenWeapon;
+    ffxFeatures.fixSeymourWedding = sdlSettings.fixSeymourWedding;
     ffxDebugFlags.engineDebug = sdlSettings.dbgEngineDebug;
     ffxDebugFlags.effectDebug = sdlSettings.dbgEffectDebug;
     ffxDebugFlags.menuDebugHud = sdlSettings.dbgMenuDebugHud;
@@ -201,6 +202,7 @@ void sdlSettingsStart(int interactive)
         sdlSettings.fixFpuClamp = ffxFeatures.fixFpuClamp;
         sdlSettings.fixAuronPonytail = ffxFeatures.fixAuronPonytail;
         sdlSettings.fixHiddenWeapon = ffxFeatures.fixHiddenWeapon;
+        sdlSettings.fixSeymourWedding = ffxFeatures.fixSeymourWedding;
     }
     if (ffxCliFeatureMask & FFX_CLI_FIX_WIDESCREEN_CHR) {
         sdlSettings.fixWidescreenChr = ffxFeatures.fixWidescreenChr;

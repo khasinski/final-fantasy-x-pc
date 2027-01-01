@@ -99,12 +99,12 @@ static void moving(void)
     CHECK(m.s.luluOverdriveFix == 1);
 
     menuPage(&m, MENU_BUGFIXES);
-    CHECK(menuRows(MENU_BUGFIXES) == 11);
+    CHECK(menuRows(MENU_BUGFIXES) == 12);
     menuInput(&m, MENU_RIGHT);             /* master preset -> Recommended turns all on */
     CHECK(m.s.bugfixes == 1 && m.s.fixBlastPunch == 1 && m.s.fixDeltaAttack == 1 &&
           m.s.fixOpuVran == 1 && m.s.fixMoviePack == 1 && m.s.fixUnderwaterSfx == 1 &&
           m.s.fixMiscBugs == 1 && m.s.fixWidescreenChr == 1 && m.s.fixFpuClamp == 1 &&
-          m.s.fixAuronPonytail == 1 && m.s.fixHiddenWeapon == 1);
+          m.s.fixAuronPonytail == 1 && m.s.fixHiddenWeapon == 1 && m.s.fixSeymourWedding == 1);
     menuInput(&m, MENU_DOWN);
     menuInput(&m, MENU_LEFT);              /* turning off one fix clears master preset */
     CHECK(m.s.fixBlastPunch == 0 && m.s.bugfixes == 0);
@@ -114,7 +114,7 @@ static void moving(void)
     menuInput(&m, MENU_LEFT);              /* master preset -> Vanilla turns all off */
     CHECK(m.s.bugfixes == 0 && m.s.fixBlastPunch == 0 && m.s.fixMiscBugs == 0 &&
           m.s.fixWidescreenChr == 0 && m.s.fixFpuClamp == 0 && m.s.fixAuronPonytail == 0 &&
-          m.s.fixHiddenWeapon == 0);
+          m.s.fixHiddenWeapon == 0 && m.s.fixSeymourWedding == 0);
 
     /* Debug & Blitzball cheats page */
     menuPage(&m, MENU_DEBUG);
@@ -264,7 +264,7 @@ static void file(void)
     a.fastSphereGrid = 1, a.lightningHud = 1, a.capture10x = 1, a.boostDrops = 1, a.luluOverdriveFix = 1,
     a.forceHighPoly = 1, a.autoBattle = 1, a.bugfixes = 1, a.fixBlastPunch = 1, a.fixDeltaAttack = 1,
     a.fixOpuVran = 1, a.fixMoviePack = 1, a.fixUnderwaterSfx = 1, a.fixMiscBugs = 1,
-    a.fixWidescreenChr = 1, a.fixFpuClamp = 1, a.fixAuronPonytail = 1, a.fixHiddenWeapon = 1,
+    a.fixWidescreenChr = 1, a.fixFpuClamp = 1, a.fixAuronPonytail = 1, a.fixHiddenWeapon = 1, a.fixSeymourWedding = 1,
     a.dbgEngineDebug = 1, a.dbgEffectDebug = 1, a.dbgMenuDebugHud = 1,
     a.dbgBlitzCheats = 1, a.dbgInvincible = 1, a.dbgFreeMp = 1, a.dbgAlwaysCrit = 1,
     a.dbgFixedDamage = 2, a.dbgApGil100x = 1, a.dbgRareSteal = 1, a.dbgFirstStrike = 1,
