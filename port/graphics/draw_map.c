@@ -603,14 +603,14 @@ static void drawExtra(const void *data, u32 bytes, const DrawMap *map, const Map
 {
     const F4 *local = (const F4 *)map->local;
     DrawMap copy = *map;
-    F4 move[4] = { { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 }, { extra->x, 0, extra->z, 1 } };
+    F4 move[4] = { { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 }, { extra->x, extra->y, extra->z, 1 } };
     F4 placed[4];
     int i, r;
 
     if (extra->turn) {      /* about the vertical line through x, z */
         move[0] = (F4){ 0, 0, -1, 0 };
         move[2] = (F4){ 1, 0, 0, 0 };
-        move[3] = (F4){ extra->x - extra->z, 0, extra->z + extra->x, 1 };
+        move[3] = (F4){ extra->x - extra->z, extra->y, extra->z + extra->x, 1 };
     }
     for (i = 0; i < 4; i++) {
         for (r = 0; r < 4; r++) {
@@ -634,23 +634,40 @@ static void drawExtra(const void *data, u32 bytes, const DrawMap *map, const Map
     drawNode(data, bytes, &copy);
 }
 
+/* The camera in the units of the map, for a local transform that only scales. */
+static void eyeOfMap(const DrawMap *map, float eye[3])
+{
+    int j;
+
+    for (j = 0; j < 3; j++) {
+        eye[j] = -(map->camera[3][0] * map->camera[j][0] + map->camera[3][1] * map->camera[j][1] +
+                   map->camera[3][2] * map->camera[j][2]) / map->local[j][j];
+    }
+}
+
 void drawMapMesh(const void *data, u32 bytes, const DrawMap *map)
 {
     const SaveData *save;
     const MapExtra *extra;
     size_t count, i;
     u64 hash;
+    float eye[3];
 
+    if (ffxWide >= 1.0f) {
+        drawNode(data, bytes, map);
+        return;
+    }
+    hash = hashMapNode(data, bytes);
+    eyeOfMap(map, eye);
+    if (mapCut(hash, eye)) {
+        return;
+    }
     drawNode(data, bytes, map);
-    save = ffxWide < 1.0f ? TkGetSaveEventAddress() : NULL;
+    save = TkGetSaveEventAddress();
     if (!save) {
         return;
     }
     extra = mapExtras(save->location.map, &count);
-    if (!count) {
-        return;
-    }
-    hash = hashMapNode(data, bytes);
     for (i = 0; i < count; i++) {
         if (extra[i].node == hash) {
             drawExtra(data, bytes, map, &extra[i]);

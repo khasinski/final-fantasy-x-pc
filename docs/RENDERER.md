@@ -153,7 +153,8 @@ matrices and animation parameters. The front end records both kinds of mesh for 
 The report counts map triangles, clipped polygons and vertices per character pass.
 
 Some rooms end where a 4:3 screen ends. On a wider screen `port/graphics/map_extra.c` draws chosen nodes of such a map a
-second time, moved or turned, so that the room goes on with its own textures. A 4:3 picture and the game files stay as they are.
+second time, moved or turned, so that the room goes on with its own textures. It also leaves out a node that the camera of a
+scene cuts through, where only a wider screen shows the cut. A 4:3 picture and the game files stay as they are.
 
 For the original packet layouts see [Geometry](GEOMETRY.md). Commit `3c0b2662` is the last
 version with both interpreters. There, `--vu1 check` compares them and checks C matrices, state,
