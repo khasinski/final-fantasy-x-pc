@@ -306,6 +306,19 @@ void func_0010F9E0(u8 v)
     D_0057EB74 = v;
 }
 
+static int s_FixAuronPonytailUV;
+static int s_FixKimahriHairSpikes;
+
+void Ch_PacketSetAuronPonytailFix(int on)
+{
+    s_FixAuronPonytailUV = on;
+}
+
+void Ch_PacketSetKimahriHairFix(int on)
+{
+    s_FixKimahriHairSpikes = on;
+}
+
 static void drawModelPart(const ChrModelPart *part, DrawMaterial *material, const DrawMatrices *matrices, const DrawLights *lights)
 {
     const u8 *data = DISC_PTR(u8, part->data);
@@ -325,6 +338,12 @@ static void drawModelPart(const ChrModelPart *part, DrawMaterial *material, cons
         }
         for (i = 0; i < count; i++) {
             sgExpandVertex(vertices + i, in + i);
+            if (s_FixAuronPonytailUV && part->texture == 1 &&
+                vertices[i].s >= 480 && vertices[i].s <= 780 &&
+                vertices[i].t >= 1460 && vertices[i].t <= 1920) {
+                s32 su = (s32)vertices[i].s;
+                vertices[i].s = (u32)(302 + ((su - 630) * 87) / 145);
+            }
         }
         if (!list) {
             u32 at = 0;
@@ -340,6 +359,13 @@ static void drawModelPart(const ChrModelPart *part, DrawMaterial *material, cons
                 BREAK();
             }
             data += 16 * strips->quadwords;
+        }
+        if (s_FixKimahriHairSpikes && list && part->texture == 0 && count == 45 &&
+            in[15].position == 1390 && in[20].position == 1387 &&
+            in[22].position == 1384 && in[26].position == 1381) {
+            for (i = 15; i < 27; i++) {
+                vertices[i].position = vertices[15].position;
+            }
         }
         drawMesh(&mesh, material, matrices, lights);
         material->bind = material->palette = 0;

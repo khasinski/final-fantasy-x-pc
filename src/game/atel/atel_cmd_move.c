@@ -4,6 +4,7 @@
  * the rotation at once. A few others jump to another map, return the current or last map jump, and compute the yaw or
  * pitch from a worker to a point. */
 #include "common.h"
+#include "ffx_features.h"
 #include "ffx/chr_cmd.h"
 #include "ffx/atel_misc_ext.h"
 #include "ffx/atel_chr_cmd.h"
@@ -225,6 +226,14 @@ float Native_00f4_AngleToPoint(Actor *a, AtelOpState *op, ScriptCtx *ctx) {
 
     AtelPopStackFloat(a, ctx); /* skipped operand */
     z = AtelPopStackFloat(a, ctx);
+    if (ffxFeatures.fixKimahriPoint && a->character && a->character->id == 4 &&
+        st->x > 195.0f && st->x < 220.0f && st->z > 80.0f && st->z < 105.0f &&
+        z > -10.0f && z < 30.0f && x > -20.0f && x < 20.0f) {
+        SaveData *sd = TkGetSaveEventAddress();
+        if (sd && sd->location.eventId == 206) {
+            return -1.86f; /* atan2(28.1 - 92.0, 188.4 - 207.5): to path bend */
+        }
+    }
     return Math_Atan2XZ(st->x, st->z, z, x);
 }
 

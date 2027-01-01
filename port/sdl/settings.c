@@ -57,7 +57,7 @@ static const Number s_Numbers[] = {
     NUMBER(weddingYuna, 1), NUMBER(fieldYuna, 1), NUMBER(autoBattle, 1),
     NUMBER(bugfixes, 1), NUMBER(fixBlastPunch, 1), NUMBER(fixDeltaAttack, 1), NUMBER(fixOpuVran, 1),
     NUMBER(fixMoviePack, 1), NUMBER(fixUnderwaterSfx, 1), NUMBER(fixMiscBugs, 1),
-    NUMBER(fixWidescreenChr, 1), NUMBER(fixFpuClamp, 1),
+    NUMBER(fixWidescreenChr, 1), NUMBER(fixFpuClamp, 1), NUMBER(fixAuronPonytail, 1), NUMBER(fixHiddenWeapon, 1), NUMBER(fixSeymourWedding, 1), NUMBER(fixKimahriPoint, 1), NUMBER(fixKimahriHair, 1),
     NUMBER(dbgEngineDebug, 1), NUMBER(dbgEffectDebug, 1), NUMBER(dbgMenuDebugHud, 1),
     NUMBER(dbgBlitzCheats, 1), NUMBER(dbgInvincible, 1), NUMBER(dbgFreeMp, 1), NUMBER(dbgAlwaysCrit, 1),
     NUMBER(dbgFixedDamage, FIXED_DAMAGE_COUNT - 1), NUMBER(dbgApGil100x, 1), NUMBER(dbgRareSteal, 1), NUMBER(dbgFirstStrike, 1),

@@ -966,7 +966,22 @@ void Ch_DrawSetPacketParams(Chr *chr, void *unused)
                 sceVu0MulMatrix(g_ChrPacketShadowScreenMatrix, g_ChrWorldToScreen, mat40);
                 sceVu0MulMatrix(g_ChrPacketShadowClipMatrix, mat140, mat40);
             }
-            Ch_DrawModel(ent);
+            if (ffxFeatures.fixAuronPonytail && chr->id == 45 && chr->hdr->modelCount == 5 &&
+                i == 3 && ent->data->vertexCount == 140 && ent->data->partCount == 6 &&
+                ent->data->groupCount == 1 && chr->textureLinkCount == 2 &&
+                chr->textureLinks && chr->textureLinks[1].width == 512 &&
+                chr->textureLinks[1].height == 256) {
+                Ch_PacketSetAuronPonytailFix(1);
+                Ch_DrawModel(ent);
+                Ch_PacketSetAuronPonytailFix(0);
+            } else if (ffxFeatures.fixKimahriHair && chr->id == 4 && chr->hdr->modelCount == 1 &&
+                       i == 0 && ent->data->vertexCount == 1647 && ent->data->partCount == 67) {
+                Ch_PacketSetKimahriHairFix(1);
+                Ch_DrawModel(ent);
+                Ch_PacketSetKimahriHairFix(0);
+            } else {
+                Ch_DrawModel(ent);
+            }
         }
     }
 }
@@ -1152,6 +1167,14 @@ void Ch_DrawMain(void)
             if (p->hideFlags != 0) {
                 continue;
             }
+            if (ffxFeatures.fixHiddenWeapon && p->bindTarget && p->bindTarget->active &&
+                (p->bindTarget->hideFlags & CHR_HIDE_EVENT) &&
+                p->bindTarget->id == 103 && p->id >= 0x4000 && p->id < 0x5000) {
+                SaveData *sd = TkGetSaveEventAddress();
+                if (sd && sd->location.eventId == 325) {
+                    continue;
+                }
+            }
             if (FLAGS_BIT(p, CHR_FLAG_SKINNED)) {
                 continue;
             }
@@ -1179,6 +1202,14 @@ void Ch_DrawMain(void)
             if (p->hideFlags != 0) {
                 continue;
             }
+            if (ffxFeatures.fixHiddenWeapon && p->bindTarget && p->bindTarget->active &&
+                (p->bindTarget->hideFlags & CHR_HIDE_EVENT) &&
+                p->bindTarget->id == 103 && p->id >= 0x4000 && p->id < 0x5000) {
+                SaveData *sd = TkGetSaveEventAddress();
+                if (sd && sd->location.eventId == 325) {
+                    continue;
+                }
+            }
             Ch_DrawIcons(p);
             p->lastDrawPosition = p->position;
         }
@@ -1192,6 +1223,14 @@ void Ch_DrawMain(void)
             }
             if (p->hideFlags != 0) {
                 continue;
+            }
+            if (ffxFeatures.fixHiddenWeapon && p->bindTarget && p->bindTarget->active &&
+                (p->bindTarget->hideFlags & CHR_HIDE_EVENT) &&
+                p->bindTarget->id == 103 && p->id >= 0x4000 && p->id < 0x5000) {
+                SaveData *sd = TkGetSaveEventAddress();
+                if (sd && sd->location.eventId == 325) {
+                    continue;
+                }
             }
             if ((s32)((u64)p->flags.raw >> CHR_FLAG_PACKET_FREED) & 1) {
                 continue;

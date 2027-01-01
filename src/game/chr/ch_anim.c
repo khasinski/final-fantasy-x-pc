@@ -607,6 +607,25 @@ void Ch_AnimCopy2(Chr *chr)
             bone->scale[2] = (float)p[8].current * (1.0f / 4096.0f);
         }
     }
+    if (ffxFeatures.fixSeymourWedding && chr->id == 122 && chr->boneRemap != 0 &&
+        chr->boneRemap->count == 141 && chr->hdr != 0 && chr->hdr->boneCount == 220) {
+        ChrBoneInit *initTbl = DISC_GET(ChrBoneInit, chr->hdr->boneInit);
+        s32 bi;
+        /* c044 -> c122 remap collapses face root (83) and chin (86) and leaves high-poly
+         * face (82..119) and fingers (135..156, 181..198) frozen; restore them to rest pose. */
+        for (bi = 82; bi <= 198; bi++) {
+            if ((bi >= 82 && bi <= 119) || (bi >= 135 && bi <= 156) || (bi >= 181 && bi <= 198)) {
+                ChrBoneInit *src = &initTbl[bi];
+                ChrSlot *dst = &chr->slots[bi];
+                dst->rotation[0] = wrapMotionAngle(((float)src->rotX / 100.0f) * (3.141592f / 180.0f));
+                dst->rotation[1] = wrapMotionAngle(((float)src->rotY / 100.0f) * (3.141592f / 180.0f));
+                dst->rotation[2] = wrapMotionAngle(((float)src->rotZ / 100.0f) * (3.141592f / 180.0f));
+                dst->translation[0] = (float)src->transX;
+                dst->translation[1] = (float)src->transY;
+                dst->translation[2] = (float)src->transZ;
+            }
+        }
+    }
     if (ffxFeatures.weddingYuna && chr->boneRemap != 0 && chr->hdr != 0 && chr->hdr->boneCount >= 243) {
         extern ChrBoneRemap *Ch_GetWeddingYunaRemap(void);
         if (chr->boneRemap == Ch_GetWeddingYunaRemap()) {
