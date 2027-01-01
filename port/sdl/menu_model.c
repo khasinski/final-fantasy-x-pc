@@ -95,6 +95,7 @@ static const Choice s_Bugfixes[] = {
     CHOICE("Widescreen chr clip", fixWidescreenChr, s_OffOn, 0, "Widen character clip frustum and screen bounds in 16:9 / 21:9."),
     CHOICE("EE FPU NaN/Inf guard", fixFpuClamp, s_OffOn, 0, "Prevent IEEE NaN/Inf in cloth physics, polar angles, and geometry."),
     CHOICE("Young Auron ponytail UV", fixAuronPonytail, s_OffOn, 0, "Shift young Auron's ponytail UVs (c045) onto the black hair strip."),
+    CHOICE("Ending Auron sword", fixHiddenWeapon, s_OffOn, 0, "Hide Auron's attached sword when he is hidden in the ending (event 325)."),
 };
 static const Choice s_Controls[] = {
     CHOICE("Button prompts", buttonPrompts, s_ButtonPrompts, 0, "Controller button names in menus. Auto detects the active gamepad."),
@@ -528,11 +529,12 @@ static void step(Menu *m, int by, int around)
             if (m->row == 0) {
                 m->s.fixBlastPunch = m->s.fixDeltaAttack = m->s.fixOpuVran = m->s.fixMoviePack =
                     m->s.fixUnderwaterSfx = m->s.fixMiscBugs = m->s.fixWidescreenChr = m->s.fixFpuClamp =
-                    m->s.fixAuronPonytail = next;
+                    m->s.fixAuronPonytail = m->s.fixHiddenWeapon = next;
             } else {
                 int all = m->s.fixBlastPunch && m->s.fixDeltaAttack && m->s.fixOpuVran &&
                           m->s.fixMoviePack && m->s.fixUnderwaterSfx && m->s.fixMiscBugs &&
-                          m->s.fixWidescreenChr && m->s.fixFpuClamp && m->s.fixAuronPonytail;
+                          m->s.fixWidescreenChr && m->s.fixFpuClamp && m->s.fixAuronPonytail &&
+                          m->s.fixHiddenWeapon;
                 m->s.bugfixes = all ? 1 : 0;
             }
         }

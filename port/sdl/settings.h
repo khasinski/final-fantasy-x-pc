@@ -41,7 +41,7 @@ typedef struct Settings {
     int capture10x, boostDrops, luluOverdriveFix, forceHighPoly, weddingYuna, fieldYuna, autoBattle;
     /* Optional Original Bugfixes */
     int bugfixes, fixBlastPunch, fixDeltaAttack, fixOpuVran, fixMoviePack, fixUnderwaterSfx, fixMiscBugs;
-    int fixWidescreenChr, fixFpuClamp, fixAuronPonytail;
+    int fixWidescreenChr, fixFpuClamp, fixAuronPonytail, fixHiddenWeapon;
     /* Debug & Cheats (all default 0 / OFF) */
     int dbgEngineDebug, dbgEffectDebug, dbgMenuDebugHud;
     int dbgBlitzCheats, dbgInvincible, dbgFreeMp, dbgAlwaysCrit, dbgFixedDamage, dbgApGil100x, dbgRareSteal, dbgFirstStrike;
