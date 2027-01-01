@@ -2,6 +2,9 @@
  * attributes live together in the file, including the optional animation stream. */
 #include "draw.h"
 #include "map_geometry.h"
+#include "map_extra.h"
+#include "ffx/host_hooks.h"
+#include "ffx/types_save.h"
 #include "interp.h"
 #include "../platform/platform.h"
 #include <math.h>
@@ -80,6 +83,8 @@ static void smoothCameraMatrix(F4 out[4], const F4 in[4])
     }
     memcpy(out, prev, sizeof(F4) * 4);
 }
+
+SaveData *TkGetSaveEventAddress(void);
 
 enum { MAX_VERTICES = 3 * 28 };
 typedef struct MapGroup {
@@ -422,7 +427,7 @@ done:
     return slot;
 }
 
-void drawMapMesh(const void *data, u32 bytes, const DrawMap *map)
+static void drawNode(const void *data, u32 bytes, const DrawMap *map)
 {
     /* Fast path for native GPU renderer (hw): cache static local-space map meshes and
      * transform/clip/fog them directly on the GPU without per-frame CPU projection. */
@@ -589,6 +594,66 @@ cpu_fallback:;
                 ffxFatal("unknown map attribute %08X mask %08X", code, mask);
             }
         }
+        }
+    }
+}
+
+/* The node again, moved or turned, with its colours shaded. */
+static void drawExtra(const void *data, u32 bytes, const DrawMap *map, const MapExtra *extra)
+{
+    const F4 *local = (const F4 *)map->local;
+    DrawMap copy = *map;
+    F4 move[4] = { { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 }, { extra->x, 0, extra->z, 1 } };
+    F4 placed[4];
+    int i, r;
+
+    if (extra->turn) {      /* about the vertical line through x, z */
+        move[0] = (F4){ 0, 0, -1, 0 };
+        move[2] = (F4){ 1, 0, 0, 0 };
+        move[3] = (F4){ extra->x - extra->z, 0, extra->z + extra->x, 1 };
+    }
+    for (i = 0; i < 4; i++) {
+        for (r = 0; r < 4; r++) {
+            placed[i][r] = local[0][r] * move[i][0] + local[1][r] * move[i][1] + local[2][r] * move[i][2] + local[3][r] * move[i][3];
+        }
+    }
+    copy.local = (const float (*)[4])placed;
+    if (extra->shade != 1.0f) {
+        int adjusted = copy.animation[1] & 0xFFFF;
+
+        for (i = 0; i < 3; i++) {
+            copy.tint[i] = (adjusted ? copy.tint[i] : 1.0f) * extra->shade;
+            copy.bias[i] = adjusted ? copy.bias[i] * extra->shade : 0.0f;
+        }
+        if (!adjusted) {
+            copy.tint[3] = 1.0f;
+            copy.bias[3] = 0.0f;
+        }
+        copy.animation[1] = 1;
+    }
+    drawNode(data, bytes, &copy);
+}
+
+void drawMapMesh(const void *data, u32 bytes, const DrawMap *map)
+{
+    const SaveData *save;
+    const MapExtra *extra;
+    size_t count, i;
+    u64 hash;
+
+    drawNode(data, bytes, map);
+    save = ffxWide < 1.0f ? TkGetSaveEventAddress() : NULL;
+    if (!save) {
+        return;
+    }
+    extra = mapExtras(save->location.map, &count);
+    if (!count) {
+        return;
+    }
+    hash = hashMapNode(data, bytes);
+    for (i = 0; i < count; i++) {
+        if (extra[i].node == hash) {
+            drawExtra(data, bytes, map, &extra[i]);
         }
     }
 }
