@@ -8,6 +8,7 @@
 
 FILE *gsTrace;
 Vu0Vec vu0_data_mem[256];
+unsigned char *ffxShadowMem;
 static u32 direct;
 static u32 code[1024];
 
