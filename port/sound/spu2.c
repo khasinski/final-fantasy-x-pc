@@ -59,6 +59,27 @@ static u32 s_Position;                 /* in the areas of sound memory that show
 static int s_Quality = SPU_QUALITY_EXACT;
 static volatile int s_WantSpeech;
 static volatile int s_SpeechLoudest;
+static volatile int s_MixMusic = 100, s_MixVoice = 100, s_MixSfx = 100, s_MixFmv = 100;
+static volatile int s_MixActive;
+
+static int clampPct(int v)
+{
+    return v < 0 ? 0 : v > 100 ? 100 : v;
+}
+
+void ffxSoundSetMixVolumes(int music, int voice, int sfx, int fmv)
+{
+    s_MixMusic = clampPct(music);
+    s_MixVoice = clampPct(voice);
+    s_MixSfx = clampPct(sfx);
+    s_MixFmv = clampPct(fmv);
+    s_MixActive = (s_MixMusic != 100 || s_MixVoice != 100 || s_MixSfx != 100 || s_MixFmv != 100);
+}
+
+int spuMixMusic(void) { return s_MixMusic; }
+int spuMixVoice(void) { return s_MixVoice; }
+int spuMixSfx(void) { return s_MixSfx; }
+int spuMixFmv(void) { return s_MixFmv; }
 
 void ffxSoundWantSpeechLevel(int on)
 {
@@ -784,7 +805,8 @@ static void mix(int core, const s32 outside[2], s32 out[2])
     Core *c = &s_Cores[core];
     u32 on[4] = { mask(core, R_VMIXL), mask(core, R_VMIXR), mask(core, R_VMIXEL), mask(core, R_VMIXER) };
     u32 modulated = mask(core, R_PMON), noisy = mask(core, R_NON), select = CORE(core, R_MMIX), area = core ? 0xC00 : 0x400;
-    u32 says = s_WantSpeech ? speechVoices(core) : 0;
+    int mixActive = s_MixActive;
+    u32 says = (s_WantSpeech || (mixActive && s_MixVoice != (core ? s_MixSfx : s_MixMusic))) ? speechVoices(core) : 0;
     s32 sums[4] = { 0 }, wet[2], in[2], result[2];      /* dry left, dry right, wet left, wet right */
     int i, side;
 
@@ -793,6 +815,7 @@ static void mix(int core, const s32 outside[2], s32 out[2])
     for (i = 0; i < VOICES; i++) {
         s32 x = voice(core, i, i ? c->voices[i - 1].out : 0, i && (modulated >> i & 1), noisy >> i & 1);
         int isSpeech = (int)((says >> i) & 1u);
+        int pct = mixActive ? (isSpeech ? s_MixVoice : (core ? s_MixSfx : s_MixMusic)) : 100;
 
         for (side = 0; side < 2; side++) {
             s32 y = x * volume(&c->voices[i].volume[side], CORE(core, i * 16 + side * 2)) >> 15;
@@ -802,6 +825,9 @@ static void mix(int core, const s32 outside[2], s32 out[2])
                 if (ay > s_SpeechLoudest) {
                     s_SpeechLoudest = ay;
                 }
+            }
+            if (pct != 100) {
+                y = (y * pct) / 100;
             }
             sums[side] += on[side] >> i & 1 ? y : 0;
             sums[2 + side] += on[2 + side] >> i & 1 ? y : 0;
@@ -817,6 +843,9 @@ static void mix(int core, const s32 outside[2], s32 out[2])
     for (side = 0; side < 2; side++) {
         s32 direct = *soundWord(0x2000 + core * 0x400 + side * 0x200 + s_Position) * (s16)VOLUME(core, BVOLL + side) >> 15;
         s32 other = outside[side] * (s16)VOLUME(core, AVOLL + side) >> 15;
+        if (mixActive && s_MixFmv != 100) {
+            direct = (direct * s_MixFmv) / 100;
+        }
 
         result[side] = (select >> (11 - side) & 1 ? sums[side] : 0) + (select >> (7 - side) & 1 ? direct : 0) +
                        (select >> (3 - side) & 1 ? other : 0);
@@ -836,7 +865,8 @@ static void mixFloat(int core, const float outside[2], float out[2])
     Core *c = &s_Cores[core];
     u32 on[4] = { mask(core, R_VMIXL), mask(core, R_VMIXR), mask(core, R_VMIXEL), mask(core, R_VMIXER) };
     u32 modulated = mask(core, R_PMON), noisy = mask(core, R_NON), select = CORE(core, R_MMIX), area = core ? 0xC00 : 0x400;
-    u32 says = s_WantSpeech ? speechVoices(core) : 0;
+    int mixActive = s_MixActive;
+    u32 says = (s_WantSpeech || (mixActive && s_MixVoice != (core ? s_MixSfx : s_MixMusic))) ? speechVoices(core) : 0;
     float sums[4] = { 0.0f, 0.0f, 0.0f, 0.0f }, result[2];
     s32 in[2], wet[2];
     int i, side;
@@ -853,21 +883,22 @@ static void mixFloat(int core, const float outside[2], float out[2])
         }
         float x = voiceFloat(core, i, i ? c->voices[i - 1].out : 0, i && (modulated >> i & 1), noisy >> i & 1);
         int isSpeech = (int)((says >> i) & 1u);
+        float gain = mixActive ? ((float)(isSpeech ? s_MixVoice : (core ? s_MixSfx : s_MixMusic)) * 0.01f) : 1.0f;
 
         for (side = 0; side < 2; side++) {
             float y = x * ((float)volume(&c->voices[i].volume[side], CORE(core, i * 16 + side * 2)) * (1.0f / 32768.0f));
 
             if (on[side] >> i & 1) {
-                sums[side] += y;
                 if (isSpeech) {
                     s32 ay = (s32)(y < 0.0f ? -y : y);
                     if (ay > s_SpeechLoudest) {
                         s_SpeechLoudest = ay;
                     }
                 }
+                sums[side] += mixActive ? (y * gain) : y;
             }
             if (on[2 + side] >> i & 1) {
-                sums[2 + side] += y;
+                sums[2 + side] += mixActive ? (y * gain) : y;
             }
         }
         if (i == 1 || i == 3) {
@@ -882,6 +913,9 @@ static void mixFloat(int core, const float outside[2], float out[2])
                        ((float)(s16)VOLUME(core, BVOLL + side) * (1.0f / 32768.0f));
         float other = outside[side] * ((float)(s16)VOLUME(core, AVOLL + side) * (1.0f / 32768.0f));
         float wetIn;
+        if (mixActive && s_MixFmv != 100) {
+            direct *= (float)s_MixFmv * 0.01f;
+        }
 
         result[side] = (select >> (11 - side) & 1 ? sums[side] : 0.0f) + (select >> (7 - side) & 1 ? direct : 0.0f) +
                        (select >> (3 - side) & 1 ? other : 0.0f);

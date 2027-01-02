@@ -21,7 +21,7 @@ const Settings settingsDefaults = {
     .software = 2,
     .sharpen = SHARPEN_SUBTLE,
     .aniso = ANISO_8X,
-    .volume = VOLUME_STEPS, .turboNormalAudio = 1, .vibration = VIBRATION_STEPS,
+    .volume = VOLUME_STEPS, .musicVolume = VOLUME_STEPS, .voiceVolume = VOLUME_STEPS, .sfxVolume = VOLUME_STEPS, .fmvVolume = VOLUME_STEPS, .turboNormalAudio = 1, .vibration = VIBRATION_STEPS,
     .checkUpdates = 1,
     .keys = {
         SDL_SCANCODE_1, SDL_SCANCODE_3, SDL_SCANCODE_Q, SDL_SCANCODE_E, SDL_SCANCODE_V, SDL_SCANCODE_C, SDL_SCANCODE_X, SDL_SCANCODE_Z,
@@ -49,7 +49,7 @@ typedef struct Number {
 static const Number s_Numbers[] = {
     NUMBER(aspect, ASPECT_COUNT - 1), NUMBER(wideHudEdge, 1), NUMBER(resolution, RESOLUTION_COUNT - 1), NUMBER(fullscreen, 1), NUMBER(vsync, VSYNC_COUNT - 1), NUMBER(scaling, SCALING_COUNT - 1), NUMBER(software, 2), NUMBER(showFps, 1),
     NUMBER(sharpen, SHARPEN_COUNT - 1), NUMBER(bloom, BLOOM_COUNT - 1), NUMBER(colorGrade, COLOR_COUNT - 1), NUMBER(crt, CRT_COUNT - 1), NUMBER(aniso, ANISO_COUNT - 1), NUMBER(smoothPacing, 1), NUMBER(cameraSmooth, 1), NUMBER(fpsCap, FPS_COUNT - 1), NUMBER(interpolate, 1),
-    NUMBER(volume, VOLUME_STEPS), NUMBER(mute, 1), NUMBER(muteInBackground, 1), NUMBER(turboNormalAudio, 1), NUMBER(speed, SPEED_COUNT - 1),
+    NUMBER(volume, VOLUME_STEPS), NUMBER(musicVolume, VOLUME_STEPS), NUMBER(voiceVolume, VOLUME_STEPS), NUMBER(sfxVolume, VOLUME_STEPS), NUMBER(fmvVolume, VOLUME_STEPS), NUMBER(mute, 1), NUMBER(muteInBackground, 1), NUMBER(turboNormalAudio, 1), NUMBER(speed, SPEED_COUNT - 1),
     NUMBER(pal60, 1), NUMBER(pauseInBackground, 1), NUMBER(checkUpdates, 1), NUMBER(buttonPrompts, PROMPTS_COUNT - 1), NUMBER(vibration, VIBRATION_STEPS),
     NUMBER(cutsceneSkip, 1), NUMBER(encounters, ENCOUNTERS_COUNT - 1), NUMBER(sharedAp, 1), NUMBER(alwaysSensor, 1),
     NUMBER(autosave, 1), NUMBER(fastSphereGrid, 1), NUMBER(lightningHud, 1),

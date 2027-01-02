@@ -175,6 +175,10 @@ void sdlSoundApply(void)
 {
     int silent = sdlSettings.mute || (sdlSettings.muteInBackground && !(SDL_GetWindowFlags(sdlWindow()) & SDL_WINDOW_INPUT_FOCUS));
 
+    ffxSoundSetMixVolumes(sdlSettings.musicVolume * 100 / VOLUME_STEPS,
+                          sdlSettings.voiceVolume * 100 / VOLUME_STEPS,
+                          sdlSettings.sfxVolume * 100 / VOLUME_STEPS,
+                          sdlSettings.fmvVolume * 100 / VOLUME_STEPS);
     if (s_Stream) {
         SDL_SetAudioStreamGain(s_Stream, silent ? 0 : (float)sdlSettings.volume / VOLUME_STEPS);
         SDL_SetAudioStreamFrequencyRatio(s_Stream, 1.0f);

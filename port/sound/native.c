@@ -1628,7 +1628,12 @@ static void voiceSample(s32 out[2])
         }
         s32 vl = (s32)s[0] * s_Voice.vol / 127;
         s32 vr = (s32)s[1] * s_Voice.vol / 127;
+        int vpct = spuMixVoice();
         spuRecordSpeechPeak(vl, vr);
+        if (vpct != 100) {
+            vl = (vl * vpct) / 100;
+            vr = (vr * vpct) / 100;
+        }
         out[0] += vl;
         out[1] += vr;
         return;
@@ -1650,7 +1655,12 @@ static void voiceSample(s32 out[2])
 
             s32 vl = (l * s_Voice.vol * panL) >> 13;
             s32 vr = (r * s_Voice.vol * panR) >> 13;
+            int vpct = spuMixVoice();
             spuRecordSpeechPeak(vl, vr);
+            if (vpct != 100) {
+                vl = (vl * vpct) / 100;
+                vr = (vr * vpct) / 100;
+            }
             out[0] += vl;
             out[1] += vr;
         }
@@ -1694,8 +1704,17 @@ static void straightSample(s32 out[2])
     if (addr + 514 <= IOP_RAM) {
         l = (s16)rd16(iopRam + addr);
         r = (s16)rd16(iopRam + addr + 512);
-        out[0] += (s32)l * s_Straight.vol / 127;
-        out[1] += (s32)r * s_Straight.vol / 127;
+        {
+            s32 fl = (s32)l * s_Straight.vol / 127;
+            s32 fr = (s32)r * s_Straight.vol / 127;
+            int fpct = spuMixFmv();
+            if (fpct != 100) {
+                fl = (fl * fpct) / 100;
+                fr = (fr * fpct) / 100;
+            }
+            out[0] += fl;
+            out[1] += fr;
+        }
     }
     s_Straight.frameInHalf++;
     if (s_Straight.frameInHalf >= halfFrames) {
@@ -2184,8 +2203,15 @@ void nativeStep(s16 out[2])
         s16 modS[2] = { 0, 0 };
         if (ffxModAudioRead(s_ModBgm, modS, 1) > 0) {
             int vol = s_Bgm[0].active ? (s_Bgm[0].masterVol >> 12) : 127;
-            mix[0] += (s32)modS[0] * vol / 127;
-            mix[1] += (s32)modS[1] * vol / 127;
+            s32 ml = (s32)modS[0] * vol / 127;
+            s32 mr = (s32)modS[1] * vol / 127;
+            int mpct = spuMixMusic();
+            if (mpct != 100) {
+                ml = (ml * mpct) / 100;
+                mr = (mr * mpct) / 100;
+            }
+            mix[0] += ml;
+            mix[1] += mr;
         }
     }
     /* Mix VS voice / battle stream */

@@ -100,6 +100,7 @@ void ffxCutsceneSkipUpdate(int eventId, int inBattle, int inMenu, int playerCont
 void AtelCloseUnwaitedSubtitles(void);
 void ffxSoundWantSpeechLevel(int on);
 int ffxSoundGetSpeechLevel(void);
+void ffxSoundSetMixVolumes(int music, int voice, int sfx, int fmv); /* 0..100 each */
 void ffxAutosaveUpdate(int eventId, int mapId, int inBattle, int inMovie, int inMenu);
 void ffxQuickSaveRequest(void);
 void ffxQuickSaveUpdate(int eventId, int mapId, int inBattle, int inMovie, int inMenu);

@@ -59,7 +59,11 @@ static const Choice s_Graphics[] = {
     CHOICE("Frame counter", showFps, s_OffOn, 0, "Show how many pictures the game draws in a second."),
 };
 static const Choice s_Audio[] = {
-    CHOICE("Volume", volume, s_Volume, 1, "Volume of music, voices and effects together."),
+    CHOICE("Master volume", volume, s_Volume, 1, "Overall volume of music, voices, sound effects and FMVs."),
+    CHOICE("Music volume", musicVolume, s_Volume, 1, "Volume of background music (BGM)."),
+    CHOICE("Voice volume", voiceVolume, s_Volume, 1, "Volume of cutscene and battle voices."),
+    CHOICE("SFX volume", sfxVolume, s_Volume, 1, "Volume of menus, footsteps, and battle sound effects."),
+    CHOICE("FMV volume", fmvVolume, s_Volume, 1, "Volume of full-motion video (FMV) audio."),
     CHOICE("Sound", mute, s_OnOff, 0, "Silence everything without changing the volume."),
     CHOICE("In background", muteInBackground, s_OnOff, 0, "Sound while another window is in front."),
     CHOICE("Turbo audio", turboNormalAudio, s_TurboAudio, 0, "Normal keeps music at 1x speed during Tab turbo; Fast speeds up audio with the game."),

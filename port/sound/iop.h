@@ -34,6 +34,10 @@ u32 spuDmaAddress(int core);                /* where the running transfer is */
 int spuDmaBusy(int core);
 void spuSample(s16 out[2]);                 /* the time of one sample passes */
 void spuRecordSpeechPeak(s32 l, s32 r);     /* native voice streamer feeds peak into speech meter */
+int spuMixMusic(void);
+int spuMixVoice(void);
+int spuMixSfx(void);
+int spuMixFmv(void);
 
 /* native.c: native C sound driver backend (--sound native, no MIPS interpreter) */
 int nativeBoot(void);
