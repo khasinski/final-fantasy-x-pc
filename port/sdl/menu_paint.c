@@ -298,13 +298,18 @@ static void underline(const Painter *p, float x, float y, float w, int seed)
 static void background(const Painter *p)
 {
     MenuImage *image = p->image;
-    int i;
+    int x, y;
+    float invW = image->width > 1 ? 1.0f / (float)(image->width - 1) : 0.0f;
+    float invH = image->height > 1 ? 1.0f / (float)(image->height - 1) : 0.0f;
 
-    for (i = 0; i < image->width; i++) {
-        image->pixels[i] = pack(mix((Color){ .41f, .65f, .78f }, (Color){ .72f, .74f, .55f }, (float)i / (float)image->width));
-    }
-    for (i = 1; i < image->height; i++) {
-        memcpy(image->pixels + (size_t)i * image->width, image->pixels, (size_t)image->width * 4);
+    for (y = 0; y < image->height; y++) {
+        float ty = (float)y * invH;
+        Color leftCol = mix((Color){ .34f, .60f, .76f }, (Color){ .22f, .36f, .52f }, ty);
+        Color rightCol = mix((Color){ .68f, .72f, .54f }, (Color){ .38f, .46f, .44f }, ty);
+        uint32_t *dst = image->pixels + (size_t)y * image->width;
+        for (x = 0; x < image->width; x++) {
+            dst[x] = pack(mix(leftCol, rightCol, (float)x * invW));
+        }
     }
 }
 
@@ -313,12 +318,18 @@ static void row(const Painter *p, const Menu *m, int index, float y)
     MenuRow r;
     int selected = index == m->row;
     float base = y + 38, most = (p->valueRight - p->valueLeft) - 160.0f;
+    Color labelA = selected ? (Color){ .54f, .46f, .78f } : (Color){ .42f, .40f, .64f };
+    Color labelB = selected ? (Color){ .38f, .26f, .52f } : (Color){ .28f, .19f, .37f };
+    Color valBg  = selected ? (Color){ .11f, .11f, .16f } : s_Black;
 
     menuRow(m, index, &r);
-    stroke(p, 0, y + ROW_HEIGHT - 1, p->labelEnd - 10, 5, (Color){ .18f, .28f, .33f }, (Color){ .22f, .30f, .33f }, 0, 40, 40 + index);
-    stroke(p, 0, y, p->labelEnd, ROW_HEIGHT, (Color){ .44f, .42f, .66f }, (Color){ .30f, .20f, .38f }, 0, 60, 20 + index);
-    stroke(p, p->valueLeft, y + 3, p->valueRight - p->valueLeft, ROW_HEIGHT - 4, s_Black, s_Black, 18, 0, 60 + index);
-    text(p, 100, base, TEXT, r.label, s_White, LEFT, p->labelEnd - 120.0f);
+    stroke(p, 0, y + ROW_HEIGHT - 1, p->labelEnd - 10, 5, (Color){ .14f, .22f, .28f }, (Color){ .18f, .26f, .30f }, 0, 40, 40 + index);
+    stroke(p, 0, y, p->labelEnd, ROW_HEIGHT, labelA, labelB, 0, 60, 20 + index);
+    stroke(p, p->valueLeft, y + 3, p->valueRight - p->valueLeft, ROW_HEIGHT - 4, valBg, valBg, 18, 0, 60 + index);
+    if (selected) {
+        fill(p, p->valueLeft - 14, y + 3, 5, ROW_HEIGHT - 4, s_Gold);
+    }
+    text(p, 100, base, TEXT, r.label, selected ? s_Gold : s_White, LEFT, p->labelEnd - 120.0f);
     if (r.kind == MENU_ROW_SWITCH) {
         float x = r.chosen ? p->valueTwo : p->valueOne, w = textWidth(r.choices[r.chosen], TEXT);
 
@@ -394,15 +405,18 @@ void menuPaint(MenuImage *image, const Menu *m)
     for (i = 0; i < MENU_ACTIONS; i++) {
         int selected = m->row >= rows && m->action == i;
         float left = p.buttonLeft + (float)i * p.buttonStep;
+        Color btnA = selected ? (Color){ .44f, .32f, .68f } : (Color){ .28f, .20f, .48f };
+        Color btnB = selected ? (Color){ .52f, .38f, .70f } : (Color){ .36f, .26f, .52f };
 
-        stroke(&p, left, BUTTON_TOP, p.buttonWidth, BUTTON_HEIGHT, (Color){ .31f, .22f, .52f }, (Color){ .40f, .29f, .55f }, 14, 0, 95 + i);
-        text(&p, left + 48, BUTTON_TOP + 36, 28, menuActionName(i), i == MENU_QUIT ? (Color){ 1, .66f, .58f } : s_White, LEFT, 0);
+        stroke(&p, left, BUTTON_TOP, p.buttonWidth, BUTTON_HEIGHT, btnA, btnB, 14, 0, 95 + i);
+        text(&p, left + 48, BUTTON_TOP + 36, 28, menuActionName(i), i == MENU_QUIT ? (Color){ 1, .66f, .58f } : (selected ? s_Gold : s_White), LEFT, 0);
         if (selected) {
             cursor(&p, left + 14, BUTTON_TOP + BUTTON_HEIGHT / 2);
         }
     }
+    fill(&p, 0, HEIGHT - 56, p.width, 2, (Color){ .72f, .56f, .18f });
     fill(&p, 0, HEIGHT - 54, p.width, 54, s_Black);
-    text(&p, 34, HEIGHT - 19, 23, menuFooter(m), (Color){ .80f, .82f, .86f }, LEFT, p.width - 60);
+    text(&p, 34, HEIGHT - 19, 23, menuFooter(m), (Color){ .82f, .84f, .88f }, LEFT, p.width - 60);
 }
 
 void menuPaintLabel(MenuImage *image, const char *string)
