@@ -11,6 +11,7 @@ enum { SHARPEN_OFF, SHARPEN_SUBTLE, SHARPEN_MEDIUM, SHARPEN_STRONG, SHARPEN_COUN
 enum { BLOOM_OFF, BLOOM_SUBTLE, BLOOM_MEDIUM, BLOOM_STRONG, BLOOM_COUNT };
 enum { COLOR_AUTHENTIC, COLOR_DEBAND, COLOR_SUBTLE, COLOR_VIVID, COLOR_COUNT };
 enum { CRT_OFF, CRT_SCANLINES, CRT_TRINITRON, CRT_COUNT };
+enum { AA_OFF, AA_FXAA, AA_FXAA_HIGH, AA_COUNT };
 enum { ANISO_OFF, ANISO_4X, ANISO_8X, ANISO_COUNT };
 enum { FPS_ORIGINAL, FPS_60, FPS_120, FPS_144, FPS_MONITOR, FPS_COUNT };
 enum { ASPECT_COUNT = 5, RESOLUTION_COUNT = 5 };
@@ -24,7 +25,7 @@ typedef struct Settings {
     int wideHudEdge;            /* pin field minimap to widescreen edge (default 0 / OFF) */
     int resolution;             /* times the original, minus 1 */
     int fullscreen, vsync, scaling, software, showFps;
-    int sharpen, bloom, colorGrade, crt, aniso;
+    int sharpen, bloom, colorGrade, crt, aniso, aa;
     int smoothPacing, cameraSmooth, fpsCap, interpolate;
     int volume;                 /* 0 to VOLUME_STEPS */
     int musicVolume, voiceVolume, sfxVolume, fmvVolume; /* 0 to VOLUME_STEPS */

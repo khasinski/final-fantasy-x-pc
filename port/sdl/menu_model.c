@@ -26,6 +26,7 @@ static const char *const s_Bloom[] = { "Off", "Subtle", "Medium", "Strong" };
 static const char *const s_ColorGrade[] = { "PS2 Authentic", "De-band", "Subtle", "Vivid" };
 static const char *const s_Crt[] = { "Off", "Scanlines", "Trinitron" };
 static const char *const s_Aniso[] = { "Off", "4x", "8x" };
+static const char *const s_Aa[] = { "Off", "FXAA", "FXAA High" };
 static const char *const s_FpsCap[] = { "Original (50/60 Hz)", "60 FPS", "120 FPS", "144 FPS", "Monitor Refresh" };
 static const char *const s_Renderer[] = { "GS Accurate", "Software", "Native GPU" };
 static const char *const s_Speed[] = { "1x", "1.5x", "2x", "3x", "4x", "8x" };
@@ -50,6 +51,7 @@ static const Choice s_Graphics[] = {
     CHOICE("Color polish", colorGrade, s_ColorGrade, 0, "32-bit de-banding and optional vibrance. Authentic keeps PS2 output."),
     CHOICE("CRT filter", crt, s_Crt, 0, "Optional CRT scanlines or Sony Trinitron aperture grille."),
     CHOICE("Anisotropic filter", aniso, s_Aniso, 1, "Sharper textures on angled floors and roads (GPU renderer)."),
+    CHOICE("Anti-aliasing", aa, s_Aa, 1, "FXAA edge smoothing to reduce jagged edges on 3D geometry."),
     CHOICE("Smooth pacing", smoothPacing, s_OffOn, 0, "High-precision frame pacing for 60/120Hz displays."),
     CHOICE("Camera smoothing", cameraSmooth, s_OffOn, 0, "Subtle camera matrix smoothing with automatic cut detection."),
     CHOICE("Frame rate", fpsCap, s_FpsCap, 1, "Presentation refresh rate. Game logic stays deterministic at 50/60 Hz."),

@@ -115,6 +115,7 @@ void sdlSettingsApply(void)
     ffxOptions.colorGrade = sdlSettings.colorGrade;
     ffxOptions.crt = sdlSettings.crt;
     ffxOptions.aniso = sdlSettings.aniso;
+    ffxOptions.aa = sdlSettings.aa;
     ffxOptions.smoothPacing = sdlSettings.smoothPacing;
     ffxOptions.cameraSmooth = sdlSettings.cameraSmooth;
     ffxOptions.fpsCap = sdlSettings.fpsCap;

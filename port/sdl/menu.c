@@ -126,6 +126,10 @@ void sdlSettingsStart(int interactive)
         sdlSettings.aniso = ffxOptions.aniso;
     }
     ffxOptions.aniso = sdlSettings.aniso;
+    if (ffxOptions.aa) {
+        sdlSettings.aa = ffxOptions.aa;
+    }
+    ffxOptions.aa = sdlSettings.aa;
     if (ffxOptions.smoothPacing) {
         sdlSettings.smoothPacing = ffxOptions.smoothPacing;
     }

@@ -468,7 +468,7 @@ static SDL_GPUGraphicsPipeline *presentPipeline(void)
 
 static int postEnabled(void)
 {
-    return ffxOptions.sharpen > 0 || ffxOptions.bloom > 0 || ffxOptions.colorGrade > 0 || ffxOptions.crt > 0;
+    return ffxOptions.sharpen > 0 || ffxOptions.bloom > 0 || ffxOptions.colorGrade > 0 || ffxOptions.crt > 0 || ffxOptions.aa > 0;
 }
 
 static SDL_GPUBuffer *newBuffer(u32 size, u32 usage)
@@ -1458,10 +1458,11 @@ SDL_GPUTexture *gpuDisplay(SDL_GPUCommandBuffer *commands, const FfxDisplayState
                 { .texture = baseTex, .sampler = s_LinearSampler },
                 { .texture = bloomSource, .sampler = s_LinearSampler },
             };
-            float postUniforms[12] = {
+            float postUniforms[16] = {
                 1.0f / (float)texW, 1.0f / (float)texH, (float)actW / (float)texW, (float)actH / (float)texH,
                 casTable[sh], bloomSource == s_BloomA ? bloomTable[bl] : 0.0f, (float)ffxOptions.colorGrade, (float)ffxOptions.crt,
                 (float)gsScale, (float)actW, (float)actH, (float)(s_PostFrame++ & 0xFFFFu),
+                (float)ffxOptions.aa, 0.0f, 0.0f, 0.0f,
             };
             SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(commands, &target, 1, NULL);
 

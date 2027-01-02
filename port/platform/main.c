@@ -150,6 +150,7 @@ static void usage(void)
          "  --color MODE       color polish: authentic, deband, subtle, vivid (or 0-3)\n"
          "  --crt MODE         CRT filter: off, scanlines, trinitron (or 0-2)\n"
          "  --aniso MODE       anisotropic texture filtering: off, 4x, 8x (or 0-2)\n"
+         "  --aa MODE          anti-aliasing: off, fxaa, high (or 0-2)\n"
          "  --smooth-pacing    high-precision frame pacing for 60/120Hz displays\n"
          "  --camera-smooth    subtle camera matrix smoothing with cut detection\n"
          "  --fps-cap MODE     presentation refresh: original, 60, 120, 144, auto\n"
@@ -403,6 +404,15 @@ int main(int argc, char **argv)
                 return 2;
             }
             ffxOptions.aniso = v;
+        } else if (!strcmp(a, "--aa")) {
+            static const char *const names[] = { "off", "fxaa", "high" };
+            int v = parseLevel(value(argc, argv, &i), names, 3);
+
+            if (v < 0) {
+                usage();
+                return 2;
+            }
+            ffxOptions.aa = v;
         } else if (!strcmp(a, "--smooth-pacing")) {
             ffxOptions.smoothPacing = 1;
         } else if (!strcmp(a, "--camera-smooth")) {

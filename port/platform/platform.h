@@ -53,6 +53,7 @@ typedef struct FfxOptions {
     int colorGrade;            /* 0 authentic PS2, 1 deband, 2 subtle vibrance, 3 vivid */
     int crt;                   /* 0 off, 1 scanlines, 2 trinitron */
     int aniso;                 /* anisotropic texture filtering: 0 off, 1 4x, 2 8x */
+    int aa;                    /* anti-aliasing: 0 off, 1 FXAA, 2 FXAA High */
     int smoothPacing;          /* precision frame pacing & presentation smoothing */
     int cameraSmooth;          /* camera matrix smoothing with cut detection */
     int fpsCap;                /* 0 original (50/60 Hz), 1 60 FPS, 2 120 FPS, 3 144 FPS, 4 monitor refresh */

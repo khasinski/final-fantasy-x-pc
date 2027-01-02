@@ -15,6 +15,7 @@ UNIFORMS PostParams {
     vec4 size;      /* invTexW, invTexH, uvMaxX, uvMaxY */
     vec4 effects;   /* casSharpness, bloomStrength, colorMode (0..3), crtMode (0..2) */
     vec4 extra;     /* gsScale, activeW, activeH, frameIndex */
+    vec4 extra2;    /* aaMode (0=off, 1=FXAA, 2=FXAA High), 0, 0, 0 */
 };
 
 layout(location = 0) out vec4 color;
@@ -31,6 +32,112 @@ float hash12(vec2 p)
     vec3 p3 = fract(vec3(p.xyx) * 0.1031);
     p3 += dot(p3, p3.yzx + 33.33);
     return fract((p3.x + p3.y) * p3.z);
+}
+
+float lumaOf(vec3 c)
+{
+    return dot(c, vec3(0.299, 0.587, 0.114));
+}
+
+/* FXAA 3.11-style edge-directed luma anti-aliasing (mode 1 = balanced, mode 2 = high). */
+vec3 applyFXAA(vec2 uv, vec3 rgbM, float mode)
+{
+    vec2 rcp = size.xy;
+    vec3 rgbN  = fetchScene(uv + vec2( 0.0, -rcp.y));
+    vec3 rgbS  = fetchScene(uv + vec2( 0.0,  rcp.y));
+    vec3 rgbW  = fetchScene(uv + vec2(-rcp.x,  0.0));
+    vec3 rgbE  = fetchScene(uv + vec2( rcp.x,  0.0));
+
+    float lumaM = lumaOf(rgbM);
+    float lumaN = lumaOf(rgbN);
+    float lumaS = lumaOf(rgbS);
+    float lumaW = lumaOf(rgbW);
+    float lumaE = lumaOf(rgbE);
+
+    float lumaMin = min(lumaM, min(min(lumaN, lumaS), min(lumaW, lumaE)));
+    float lumaMax = max(lumaM, max(max(lumaN, lumaS), max(lumaW, lumaE)));
+    float range = lumaMax - lumaMin;
+
+    float edgeThresh = mode > 1.5 ? 0.0625 : 0.125;
+    float edgeThreshMin = mode > 1.5 ? 0.0312 : 0.0625;
+    if (range < max(edgeThreshMin, lumaMax * edgeThresh)) {
+        return rgbM;
+    }
+
+    float lumaNW = lumaOf(fetchScene(uv + vec2(-rcp.x, -rcp.y)));
+    float lumaNE = lumaOf(fetchScene(uv + vec2( rcp.x, -rcp.y)));
+    float lumaSW = lumaOf(fetchScene(uv + vec2(-rcp.x,  rcp.y)));
+    float lumaSE = lumaOf(fetchScene(uv + vec2( rcp.x,  rcp.y)));
+
+    float lumaNS = lumaN + lumaS;
+    float lumaWE = lumaW + lumaE;
+    float lumaSub = 2.0 * (lumaNS + lumaWE) + (lumaNW + lumaNE + lumaSW + lumaSE);
+    float subpixA = clamp(abs(lumaSub * (1.0 / 12.0) - lumaM) / range, 0.0, 1.0);
+    float subpixB = (-2.0 * subpixA + 3.0) * subpixA * subpixA;
+    float subpix = subpixB * subpixB * (mode > 1.5 ? 0.75 : 0.50);
+
+    float edgeHorz = abs(-2.0 * lumaW + lumaNW + lumaSW) + abs(-2.0 * lumaM + lumaNS) * 2.0 + abs(-2.0 * lumaE + lumaNE + lumaSE);
+    float edgeVert = abs(-2.0 * lumaN + lumaNW + lumaNE) + abs(-2.0 * lumaM + lumaWE) * 2.0 + abs(-2.0 * lumaS + lumaSW + lumaSE);
+    bool horzSpan = edgeHorz >= edgeVert;
+
+    float stepLen = horzSpan ? rcp.y : rcp.x;
+    float luma1 = horzSpan ? lumaN : lumaW;
+    float luma2 = horzSpan ? lumaS : lumaE;
+    float grad1 = abs(luma1 - lumaM);
+    float grad2 = abs(luma2 - lumaM);
+    if (grad1 >= grad2) {
+        stepLen = -stepLen;
+    }
+    float gradScaled = 0.25 * max(grad1, grad2);
+    float lumaLocalAvg = 0.5 * ((grad1 >= grad2 ? luma1 : luma2) + lumaM);
+
+    vec2 posB = uv;
+    if (horzSpan) {
+        posB.y += stepLen * 0.5;
+    } else {
+        posB.x += stepLen * 0.5;
+    }
+    vec2 offNP = horzSpan ? vec2(rcp.x, 0.0) : vec2(0.0, rcp.y);
+    vec2 posN = posB - offNP;
+    vec2 posP = posB + offNP;
+    float lumaEndN = lumaOf(fetchScene(posN)) - lumaLocalAvg;
+    float lumaEndP = lumaOf(fetchScene(posP)) - lumaLocalAvg;
+    bool doneN = abs(lumaEndN) >= gradScaled;
+    bool doneP = abs(lumaEndP) >= gradScaled;
+
+    int maxSteps = mode > 1.5 ? 6 : 3;
+    for (int i = 0; i < maxSteps; i++) {
+        if (!doneN) {
+            posN -= offNP * 1.5;
+            lumaEndN = lumaOf(fetchScene(posN)) - lumaLocalAvg;
+            doneN = abs(lumaEndN) >= gradScaled;
+        }
+        if (!doneP) {
+            posP += offNP * 1.5;
+            lumaEndP = lumaOf(fetchScene(posP)) - lumaLocalAvg;
+            doneP = abs(lumaEndP) >= gradScaled;
+        }
+        if (doneN && doneP) {
+            break;
+        }
+    }
+
+    float distN = horzSpan ? (uv.x - posN.x) : (uv.y - posN.y);
+    float distP = horzSpan ? (posP.x - uv.x) : (posP.y - uv.y);
+    bool isCloserN = distN < distP;
+    float distMin = min(distN, distP);
+    float spanLen = max(distN + distP, 1e-5);
+    bool goodSpan = ((isCloserN ? lumaEndN : lumaEndP) < 0.0) != (lumaM - lumaLocalAvg < 0.0);
+    float edgeBlend = goodSpan ? (0.5 - distMin / spanLen) : 0.0;
+    float finalOffset = max(edgeBlend, subpix);
+
+    vec2 finalUv = uv;
+    if (horzSpan) {
+        finalUv.y += finalOffset * stepLen;
+    } else {
+        finalUv.x += finalOffset * stepLen;
+    }
+    return fetchScene(finalUv);
 }
 
 /* Gentle thresholded de-banding for smooth skies, water, and dark gradients without blurring edges. */
@@ -143,6 +250,9 @@ void main()
     vec3 diagAvg = col;
     bool ranCas = false;
 
+    if (extra2.x >= 0.5) {
+        col = applyFXAA(uv, col, extra2.x);
+    }
     if (effects.x > 0.001) {
         col = applyCAS(uv, col, effects.x, diagAvg);
         ranCas = true;
