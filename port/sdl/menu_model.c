@@ -77,7 +77,7 @@ static const Choice s_Game[] = {
     CHOICE("Check for updates", checkUpdates, s_OffOn, 0, "Check GitHub at most once a day for a newer release."),
 };
 static const Choice s_Qol[] = {
-    CHOICE("Cutscene skip", cutsceneSkip, s_OffOn, 0, "Press F5 or hold Start+Select to fast-forward cutscenes and dialogue."),
+    CHOICE("Cutscene skip", cutsceneSkip, s_OffOn, 0, "Press Start/Enter in a cutscene to pause & skip, or F5 / Start+Select."),
     CHOICE("Random encounters", encounters, s_Encounters, 0, "Normal, disable random encounters, or triple encounter rate (3x)."),
     CHOICE("Shared AP", sharedAp, s_OffOn, 0, "All joined party members earn battle AP without taking a turn."),
     CHOICE("Always Sensor", alwaysSensor, s_OffOn, 0, "Always display enemy HP, MP, and weaknesses in battle."),

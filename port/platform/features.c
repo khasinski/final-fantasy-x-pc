@@ -19,6 +19,8 @@ FfxFeatures ffxFeatures;
 unsigned int ffxCliFeatureMask;
 
 volatile int ffxCutsceneSkipActive;
+volatile int ffxInCutscene;
+volatile int ffxPauseSkipPrompt;
 volatile int ffxPauseSpriteDraw;
 volatile int ffxPauseSnapStrip = -1;
 volatile int ffxInThunderPlains;
@@ -103,6 +105,7 @@ void ffxCutsceneSkipUpdate(int eventId, int inBattle, int inMenu, int playerCont
     static int s_WasActive = 0;
     static int s_LastEvent = -1;
 
+    ffxInCutscene = (eventId > 0 && !inBattle && !inMenu && !playerControlled) ? 1 : 0;
     if (!ffxFeatures.cutsceneSkip) {
         ffxCutsceneSkipActive = 0;
     } else if (ffxCutsceneSkipActive) {

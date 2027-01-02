@@ -1674,6 +1674,10 @@ void TkMenuPause(int showMessage)
         SgDBuffDc *db = Sg_GetDBuffDC(&frameCount);
         int gray = 0x80;
         int waitRelease = 1;
+#ifndef __mips__
+        int canSkipCutscene = (showMessage == 0 && ffxFeatures.cutsceneSkip && ffxInCutscene);
+        int wantSkipCutscene = 0;
+#endif
 
         done = 0;
         step = -4;
@@ -1753,6 +1757,14 @@ void TkMenuPause(int showMessage)
                 step = 4;
                 done = 1;
             }
+#ifndef __mips__
+            if (canSkipCutscene && (trg & OP_PAD_CIRCLE) && waitRelease == 0 && gray == 0x40 && done == 0) {
+                wantSkipCutscene = 1;
+                step = 4;
+                done = 1;
+            }
+            ffxPauseSkipPrompt = (canSkipCutscene && gray == 0x40 && done == 0) ? 1 : 0;
+#endif
             if (!(pad & OP_PAD_START)) {
                 waitRelease = 0;
             }
@@ -1768,6 +1780,12 @@ void TkMenuPause(int showMessage)
             }
             TkSyncV(0);
         }
+#ifndef __mips__
+        ffxPauseSkipPrompt = 0;
+        if (wantSkipCutscene && !ffxCutsceneSkipActive) {
+            ffxCutsceneSkipToggle();
+        }
+#endif
         TkSyncV(0);
         TkMenuSwapDBuffDc(db, g_TkMenuFrameCount + 1);
         TkMenuDrawInitString();

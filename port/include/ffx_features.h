@@ -77,6 +77,8 @@ extern unsigned int ffxCliFeatureMask;
 
 /* Live runtime state updated during gameplay */
 extern volatile int ffxCutsceneSkipActive;  /* 1 while actively skipping a cutscene */
+extern volatile int ffxInCutscene;          /* 1 when currently in a skippable cutscene */
+extern volatile int ffxPauseSkipPrompt;     /* 1 while TkMenuPause shows the Skip Cutscene prompt */
 extern volatile int ffxInThunderPlains;     /* 1 when player is on a Thunder Plains lightning map */
 extern volatile int ffxLightningTotal;      /* total lightning strikes dodged */
 extern volatile int ffxLightningStreak;     /* current consecutive lightning dodge streak */

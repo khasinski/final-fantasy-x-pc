@@ -430,11 +430,12 @@ void sdlShowRate(SDL_GPUCommandBuffer *commands, SDL_GPUTexture *screen, Uint32 
     char text[96];
     int showLightning = ffxFeatures.lightningHud && ffxInThunderPlains;
     int showSkip = ffxCutsceneSkipActive;
+    int showPauseSkip = ffxPauseSkipPrompt;
     int showToast = ffxHudToastTicks > 0 && *ffxHudToastText;
     int showPerf = ffxPerfmonOn;
     int showMode = ffxFreeCamOn || ffxFeatures.autoBattle;
 
-    if (!sdlSettings.showFps && !showPerf && !showLightning && !showSkip && !showToast && !showMode) {
+    if (!sdlSettings.showFps && !showPerf && !showLightning && !showSkip && !showPauseSkip && !showToast && !showMode) {
         shown = 0;
         *lastText = 0;
         return;
@@ -445,7 +446,15 @@ void sdlShowRate(SDL_GPUCommandBuffer *commands, SDL_GPUTexture *screen, Uint32 
             return;
         }
     }
-    if (showToast) {
+    if (showPauseSkip) {
+        int style = sdlSettings.buttonPrompts != PROMPTS_AUTO ? sdlSettings.buttonPrompts : sdlGamepadPromptStyle();
+        const char *confirm = style == PROMPTS_XBOX ? "A"
+                            : style == PROMPTS_NINTENDO ? "B"
+                            : style == PROMPTS_PLAYSTATION ? "Cross"
+                            : "X";
+        const char *resume = style == PROMPTS_KEYBOARD ? "Enter" : "Start";
+        snprintf(text, sizeof(text), "[%s] Skip Cutscene   |   [%s] Resume", confirm, resume);
+    } else if (showToast) {
         SDL_strlcpy(text, ffxHudToastText, sizeof(text));
     } else if (showSkip) {
         snprintf(text, sizeof(text), "SKIPPING CUTSCENE");
