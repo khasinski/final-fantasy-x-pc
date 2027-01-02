@@ -67,6 +67,7 @@ void gsSqueeze(float width);        /* windows on a wide screen, FfxGraphics.squ
 void gsHudShift(int pixels);        /* temporary horizontal shift for squeezed HUD, FfxGraphics.hudShift */
 int pngWrite(const char *path, const FfxPicture *picture); /* 0 on success */
 int pngWritePixels(const char *path, const u32 *pixels, int width, int height, int stride);
+int pngWriteRgba(const char *path, const u32 *pixels, int width, int height, int stride);
 /* Decodes a PNG file into a malloc'd RGBA8888 buffer (width * height * 4 bytes), or NULL on error. */
 u8 *pngReadPixels(const char *path, u32 *width, u32 *height);
 

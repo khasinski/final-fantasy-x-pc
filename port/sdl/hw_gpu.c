@@ -5,6 +5,7 @@
  * alpha blending, hardware bilinear + anisotropic texture samplers, and direct SDL_GPUTexture
  * render targets, feeding directly into the shared post-processing and presentation pipeline. */
 #include "sdl.h"
+#include "mods.h"
 #include "ffx_features.h"
 #include "../graphics/gs.h"
 #include "../graphics/texture.h"
@@ -2819,6 +2820,9 @@ static void hwDrawVertices(const GsState *s, u32 stateGen, const u32 *palette, u
                 } else {
                     u32 *dst = (u32 *)allocTexStaging(texSlot, img->width, img->height);
                     decodeLinearImage(dst, img, s, palette);
+                    if (ffxModTextureDumpEnabled()) {
+                        ffxModTextureDump(&img->source, dst, img->width, img->height);
+                    }
                 }
             } else {
                 u32 tw = 1u << s->tw, th = 1u << s->th;
@@ -3051,6 +3055,9 @@ static void hwDrawStaticMap(const GsState *s, u32 stateGen, const u32 *palette, 
                 } else {
                     u32 *dst = (u32 *)allocTexStaging(texSlot, img->width, img->height);
                     decodeLinearImage(dst, img, s, palette);
+                    if (ffxModTextureDumpEnabled()) {
+                        ffxModTextureDump(&img->source, dst, img->width, img->height);
+                    }
                 }
             } else {
                 u32 tw = 1u << s->tw, th = 1u << s->th;

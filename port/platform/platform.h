@@ -40,6 +40,7 @@ typedef struct FfxOptions {
     const char *sound;         /* iop, native, or null, see port/include/sound.h */
     int audioHq;               /* 32-bit float SPU2 mixing + cubic interpolation */
     const char *mods;          /* mods/ directory override (FFX_MODS) */
+    const char *dumpTextures;  /* dump decoded RGBA textures as PNGs (--dump-textures / FFX_DUMP_TEXTURES) */
     unsigned int traceSound;   /* list the calls and the status of the driver from this vertical blank, 0: never */
     const char *wave;          /* the sound goes to this file */
     unsigned int renderFrom;   /* the renderer is switched on at this vertical blank */

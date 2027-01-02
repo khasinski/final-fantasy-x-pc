@@ -27,6 +27,14 @@ typedef struct FfxModTexture {
  * Returns cached decoded RGBA texture at arbitrary HD resolution, or NULL if unmodded. */
 const FfxModTexture *ffxModTextureFind(const FfxFileSource *source);
 
+/* Texture dumping (--dump-textures DIR): exports decoded RGBA PNGs using the exact
+ * filename convention expected by ffxModTextureFind() so modders can edit and drop
+ * them straight into --mods. */
+void ffxModTextureDumpInit(const char *dir);
+int ffxModTextureDumpEnabled(void);
+void ffxModTextureDump(const FfxFileSource *source, const u32 *rgba, u32 width, u32 height);
+void ffxModTextureDumpReport(void);
+
 /* ---- Audio mods (mods/audio/) ---- */
 typedef struct FfxModAudioStream FfxModAudioStream;
 

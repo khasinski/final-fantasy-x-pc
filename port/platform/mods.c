@@ -24,6 +24,7 @@
 enum {
     MOD_PATH_MAX = 1024,
     TEX_CACHE_CAP = 512,
+    DUMP_CACHE_CAP = 4096,
     VIRTUAL_SECTOR_BASE = 0x10000000u,
     VIRTUAL_SLOT_STRIDE = 0x00100000u, /* 2 GiB per virtual modded file */
     VIRTUAL_MAX_FILES = 64,
@@ -49,6 +50,17 @@ static int s_Enabled;
 static TexEntry s_TexCache[TEX_CACHE_CAP];
 static VirtualFile s_Virtual[VIRTUAL_MAX_FILES];
 static u32 s_VirtualCount;
+
+typedef struct DumpEntry {
+    int used;
+    FfxFileSource source;
+} DumpEntry;
+
+static char s_DumpDir[MOD_PATH_MAX];
+static int s_DumpEnabled;
+static DumpEntry s_DumpCache[DUMP_CACHE_CAP];
+static u32 s_DumpWritten;
+static u32 s_DumpSkipped;
 
 static int isDir(const char *path)
 {
@@ -180,6 +192,91 @@ static u32 hashSource(const FfxFileSource *s)
 
     h ^= h >> 16;
     return h % TEX_CACHE_CAP;
+}
+
+static void makeDir(const char *path)
+{
+#ifdef _WIN32
+    _mkdir(path);
+#else
+    mkdir(path, 0755);
+#endif
+}
+
+void ffxModTextureDumpInit(const char *dir)
+{
+    char texDir[MOD_PATH_MAX];
+
+    memset(s_DumpCache, 0, sizeof(s_DumpCache));
+    s_DumpDir[0] = '\0';
+    s_DumpEnabled = 0;
+    s_DumpWritten = 0;
+    s_DumpSkipped = 0;
+    if (!dir || !*dir) {
+        return;
+    }
+    makeDir(dir);
+    snprintf(texDir, sizeof(texDir), "%s/textures", dir);
+    makeDir(texDir);
+    if (!isDir(texDir)) {
+        return;
+    }
+    snprintf(s_DumpDir, sizeof(s_DumpDir), "%s", dir);
+    s_DumpEnabled = 1;
+}
+
+int ffxModTextureDumpEnabled(void)
+{
+    return s_DumpEnabled;
+}
+
+void ffxModTextureDump(const FfxFileSource *source, const u32 *rgba, u32 width, u32 height)
+{
+    char path[MOD_PATH_MAX];
+    u32 h, slot, probe;
+
+    if (!s_DumpEnabled || !source || !rgba || !width || !height) {
+        return;
+    }
+    if (source->group < 0 && source->group != FFX_FILE_EXECUTABLE) {
+        return;
+    }
+    h = (u32)source->group * 2654435761u ^ (u32)source->file * 2246822519u ^ source->offset * 3266489917u;
+    h ^= h >> 16;
+    slot = h % DUMP_CACHE_CAP;
+    for (probe = 0; probe < 16; probe++) {
+        DumpEntry *e = &s_DumpCache[(slot + probe) % DUMP_CACHE_CAP];
+        if (!e->used) {
+            slot = (slot + probe) % DUMP_CACHE_CAP;
+            break;
+        }
+        if (e->source.group == source->group && e->source.file == source->file && e->source.offset == source->offset) {
+            return;
+        }
+    }
+    s_DumpCache[slot].used = 1;
+    s_DumpCache[slot].source = *source;
+
+    if (source->group == FFX_FILE_EXECUTABLE) {
+        snprintf(path, sizeof(path), "%s/textures/exe_%u.png", s_DumpDir, source->offset);
+    } else {
+        snprintf(path, sizeof(path), "%s/textures/%d_%d_%u.png", s_DumpDir, source->group, source->file, source->offset);
+    }
+    if (fileSize(path, NULL) == 0) {
+        s_DumpSkipped++;
+        return;
+    }
+    if (pngWriteRgba(path, rgba, (int)width, (int)height, (int)width) == 0) {
+        s_DumpWritten++;
+    }
+}
+
+void ffxModTextureDumpReport(void)
+{
+    if (s_DumpEnabled) {
+        fprintf(stderr, "ffx: dumped %u textures to %s/textures (%u already existed)\n",
+                s_DumpWritten, s_DumpDir, s_DumpSkipped);
+    }
 }
 
 const FfxModTexture *ffxModTextureFind(const FfxFileSource *source)

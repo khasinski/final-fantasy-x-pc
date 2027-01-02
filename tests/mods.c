@@ -242,6 +242,28 @@ int main(void)
         CHECK(ffxModDiscReadSectors(0x1234, 1, sectorBuf) == 0); /* unmodded -> fall back to ISO */
     }
 
+    /* Test D: Texture dump -> reload round-trip */
+    {
+        char dumpDir[1024];
+        u32 pixels[4] = { 0x80112233u, 0xFF445566u, 0x00778899u, 0x40AABBCCu };
+        FfxFileSource src = { 7, 42, 128 };
+        const FfxModTexture *reloaded;
+        u32 got[4];
+
+        snprintf(dumpDir, sizeof(dumpDir), "%s_dump", root);
+        ffxModTextureDumpInit(dumpDir);
+        CHECK(ffxModTextureDumpEnabled() == 1);
+        ffxModTextureDump(&src, pixels, 2, 2);
+        ffxModTextureDump(&src, pixels, 2, 2); /* dedup second call */
+
+        ffxModsInit(dumpDir, NULL);
+        CHECK(ffxModsEnabled() == 1);
+        reloaded = ffxModTextureFind(&src);
+        CHECK(reloaded != NULL && reloaded->width == 2 && reloaded->height == 2);
+        memcpy(got, reloaded->rgba, sizeof(got));
+        CHECK(got[0] == pixels[0] && got[1] == pixels[1] && got[2] == pixels[2] && got[3] == pixels[3]);
+    }
+
     ffxModsShutdown();
     CHECK(ffxModsEnabled() == 0);
     return 0;

@@ -137,6 +137,7 @@ static void usage(void)
          "  --sound NAME       iop: game driver; native: native C; null: silence   (FFX_SOUND)\n"
          "  --audio-hq         32-bit float SPU2 mixing and cubic interpolation    (FFX_AUDIO_HQ)\n"
          "  --mods PATH        folder with texture/audio/disc replacements         (FFX_MODS)\n"
+         "  --dump-textures DIR  export decoded RGBA textures as PNGs for --mods   (FFX_DUMP_TEXTURES)\n"
          "  --trace-sound N    log calls and status of the sound driver from vertical blank N\n"
          "  --wav PATH         write the sound to a file\n"
          "  --window           show the picture; keys: see docs/RENDERER.md\n"
@@ -268,6 +269,7 @@ int main(int argc, char **argv)
                                .renderer = getenv("FFX_RENDERER"), .sound = getenv("FFX_SOUND"), .nativeDisplay = 1, .videoEvery = 1,
                                .audioHq = getenv("FFX_AUDIO_HQ") && atoi(getenv("FFX_AUDIO_HQ")) != 0,
                                .mods = getenv("FFX_MODS"),
+                               .dumpTextures = getenv("FFX_DUMP_TEXTURES"),
                                .atelDebug = getenv("FFX_ATEL_DEBUG") && atoi(getenv("FFX_ATEL_DEBUG")) != 0,
                                .atelDebugPort = getenv("FFX_ATEL_DEBUG_PORT") ? atoi(getenv("FFX_ATEL_DEBUG_PORT")) : 19999 };
     if (getenv("FFX_ATEL_DEBUG_PORT")) {
@@ -326,6 +328,8 @@ int main(int argc, char **argv)
             ffxOptions.audioHq = 1;
         } else if (!strcmp(a, "--mods")) {
             ffxOptions.mods = value(argc, argv, &i);
+        } else if (!strcmp(a, "--dump-textures")) {
+            ffxOptions.dumpTextures = value(argc, argv, &i);
         } else if (!strcmp(a, "--trace-sound")) {
             ffxOptions.traceSound = (u32)strtoul(value(argc, argv, &i), 0, 0);
         } else if (!strcmp(a, "--wav")) {
@@ -591,6 +595,13 @@ int main(int argc, char **argv)
     ffxModsInit(ffxOptions.mods, argc > 0 ? argv[0] : NULL);
     if (ffxModsEnabled()) {
         ffxLog("mods: active from %s", ffxModsDir());
+    }
+    if (ffxOptions.dumpTextures && *ffxOptions.dumpTextures) {
+        ffxModTextureDumpInit(ffxOptions.dumpTextures);
+        if (ffxModTextureDumpEnabled()) {
+            atexit(ffxModTextureDumpReport);
+            ffxLog("mods: dumping textures to %s/textures", ffxOptions.dumpTextures);
+        }
     }
     if (ffxDiscOpen(ffxOptions.disc) != 0) {
         fprintf(stderr, "ffx: no disc image at %s\n", ffxOptions.disc);
