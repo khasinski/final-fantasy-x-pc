@@ -59,6 +59,7 @@ static u32 s_Position;                 /* in the areas of sound memory that show
 static int s_Quality = SPU_QUALITY_EXACT;
 static volatile int s_WantSpeech;
 static volatile int s_SpeechLoudest;
+static u32 s_SpeechMask[2];
 static volatile int s_MixMusic = 100, s_MixVoice = 100, s_MixSfx = 100, s_MixFmv = 100;
 static volatile int s_MixActive;
 
@@ -115,7 +116,7 @@ void spuRecordSpeechPeak(s32 l, s32 r)
     }
 }
 
-static u32 speechVoices(int core)
+static void refreshSpeechMask(int core)
 {
     static const u32 kStreams[2] = { 0x2880u, 0x10000u };
     enum { kStreamWords = 0x1000u };
@@ -128,12 +129,13 @@ static u32 speechVoices(int core)
             continue;
         }
         if (voices && v->ssa != piece) {
-            return 0;
+            s_SpeechMask[core] = 0;
+            return;
         }
         voices |= 1u << i;
         piece = v->ssa;
     }
-    return voices;
+    s_SpeechMask[core] = voices;
 }
 
 void spuSetQuality(int quality)
@@ -334,6 +336,7 @@ static void envelope(Voice *v, u32 adsr1, u32 adsr2)
         }
         if (r->value <= 0) {
             v->phase = OFF;
+            refreshSpeechMask(v >= s_Cores[1].voices ? 1 : 0);
         }
         break;
     }
@@ -380,6 +383,7 @@ static void start(int core, int i)
     v->loopFixed = v->loopSet;
     v->loopSet = 0;
     v->phase = ATTACK;
+    refreshSpeechMask(core);
     v->envelope.value = v->envelope.wait = 0;
     v->at = 0;
     v->old1 = v->old2 = 0;
@@ -418,6 +422,7 @@ static void advance(int core, int i)       /* by one sample of the voice */
         if (!(v->flags & 2)) {
             v->phase = OFF;
             v->envelope.value = 0;
+            refreshSpeechMask(core);
         }
     } else {
         v->next = (v->next + 8) & (WORDS - 1);
@@ -806,7 +811,7 @@ static void mix(int core, const s32 outside[2], s32 out[2])
     u32 on[4] = { mask(core, R_VMIXL), mask(core, R_VMIXR), mask(core, R_VMIXEL), mask(core, R_VMIXER) };
     u32 modulated = mask(core, R_PMON), noisy = mask(core, R_NON), select = CORE(core, R_MMIX), area = core ? 0xC00 : 0x400;
     int mixActive = s_MixActive;
-    u32 says = (s_WantSpeech || (mixActive && s_MixVoice != (core ? s_MixSfx : s_MixMusic))) ? speechVoices(core) : 0;
+    u32 says = (s_WantSpeech || (mixActive && s_MixVoice != (core ? s_MixSfx : s_MixMusic))) ? s_SpeechMask[core] : 0;
     s32 sums[4] = { 0 }, wet[2], in[2], result[2];      /* dry left, dry right, wet left, wet right */
     int i, side;
 
@@ -866,7 +871,7 @@ static void mixFloat(int core, const float outside[2], float out[2])
     u32 on[4] = { mask(core, R_VMIXL), mask(core, R_VMIXR), mask(core, R_VMIXEL), mask(core, R_VMIXER) };
     u32 modulated = mask(core, R_PMON), noisy = mask(core, R_NON), select = CORE(core, R_MMIX), area = core ? 0xC00 : 0x400;
     int mixActive = s_MixActive;
-    u32 says = (s_WantSpeech || (mixActive && s_MixVoice != (core ? s_MixSfx : s_MixMusic))) ? speechVoices(core) : 0;
+    u32 says = (s_WantSpeech || (mixActive && s_MixVoice != (core ? s_MixSfx : s_MixMusic))) ? s_SpeechMask[core] : 0;
     float sums[4] = { 0.0f, 0.0f, 0.0f, 0.0f }, result[2];
     s32 in[2], wet[2];
     int i, side;
@@ -979,6 +984,7 @@ void spuReset(void)
     int i, k;
 
     s_Position = 0;
+    s_SpeechMask[0] = s_SpeechMask[1] = 0;
     memset(s_Memory, 0, sizeof(s_Memory));
     memset(s_Registers, 0, sizeof(s_Registers));
     memset(s_Cores, 0, sizeof(s_Cores));

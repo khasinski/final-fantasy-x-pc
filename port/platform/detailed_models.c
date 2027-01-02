@@ -498,6 +498,8 @@ typedef struct ShadowFigure {
     u16 bones;
     u16 from[DM_MAX_BONES];
     u16 parent[DM_MAX_BONES];
+    s8 mouthBoneIdx[DM_MAX_BONES];
+    s8 aroundBoneIdx[DM_MAX_BONES];
     Turn rest[DM_MAX_BONES];
     MouthState mouth;
     EyesState eyes;
@@ -1000,6 +1002,8 @@ static int buildFigure(int figure, const Chr *simple)
     for (b = 0; b < sf->bones; b++) {
         sf->from[b] = 0xFFFF;
         sf->parent[b] = 0xFFFF;
+        sf->mouthBoneIdx[b] = (s8)findU16(k->face.mouthBones, k->face.mouthCount, b);
+        sf->aroundBoneIdx[b] = (s8)findU16(k->face.aroundBones, k->face.aroundCount, b);
         sf->rest[b] = turnIdentity();
     }
 
@@ -1370,17 +1374,11 @@ static void poseFigure(ShadowFigure *sf, const Kind *k, const Chr *simple)
             now[b] = slotGetMatrix(&simple->slots[sf->from[b]]);
         } else {
             Turn local = sf->rest[b];
-            if (hasMouth) {
-                int mi = findU16(k->face.mouthBones, k->face.mouthCount, b);
-                if (mi >= 0) {
-                    local = turnFromNine(mouthPose[mi]);
-                }
+            if (hasMouth && sf->mouthBoneIdx[b] >= 0) {
+                local = turnFromNine(mouthPose[sf->mouthBoneIdx[b]]);
             }
-            if (sf->eyes.hasNow) {
-                int ei = findU16(k->face.aroundBones, k->face.aroundCount, b);
-                if (ei >= 0) {
-                    local = turnFromNine(sf->eyes.now[ei]);
-                }
+            if (sf->eyes.hasNow && sf->aroundBoneIdx[b] >= 0) {
+                local = turnFromNine(sf->eyes.now[sf->aroundBoneIdx[b]]);
             }
             now[b] = sf->parent[b] == 0xFFFF ? local : turnMul(now[sf->parent[b]], local);
         }
@@ -1534,6 +1532,14 @@ Chr *ffxDetailedDrawChr(Chr *simple)
     if (!sf->ready || !sf->posed) {
         return simple;
     }
-    followSimple(sf, simple);
+    /* Sync only fields modified by Ch_PLightCalc / qsort between skinning and drawing. */
+    memcpy(sf->chr->lightColors, simple->lightColors, sizeof(sf->chr->lightColors));
+    memcpy(sf->chr->lightDirections, simple->lightDirections, sizeof(sf->chr->lightDirections));
+    sf->chr->shadeEffectR = simple->shadeEffectR;
+    sf->chr->shadeEffectG = simple->shadeEffectG;
+    sf->chr->shadeEffectB = simple->shadeEffectB;
+    sf->chr->drawOrderZ = simple->drawOrderZ;
+    sf->chr->hideFlags = simple->hideFlags;
+    memcpy(sf->chr->tweens, simple->tweens, sizeof(sf->chr->tweens));
     return sf->chr;
 }

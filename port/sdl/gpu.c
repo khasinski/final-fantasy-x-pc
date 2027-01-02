@@ -121,6 +121,10 @@ static SDL_GPUTexture *s_Picture, *s_PostTex, *s_BloomA, *s_BloomB;
 static SDL_GPUTexture *s_PrevFrame, *s_CurrFrame, *s_InterpOut;
 static SDL_GPUTextureFormat s_BloomFormat;
 static int s_BloomWidth, s_BloomHeight, s_PostScale, s_InterpScale, s_InterpValid, s_LastActW, s_LastActH;
+static unsigned s_PostFrameId;
+static u32 s_PostKey;
+static int s_PostActW, s_PostActH;
+static SDL_GPUTexture *s_PostSrc;
 static u32 s_PostFrame, s_LastInterpFrame;
 static SDL_GPUFence *s_Fences[2];
 static int s_Open;
@@ -1353,7 +1357,14 @@ SDL_GPUTexture *gpuDisplay(SDL_GPUCommandBuffer *commands, const FfxDisplayState
         int actW = *width, actH = *height;
         int texW = FFX_PICTURE_WIDTH * gsScale, texH = FFX_PICTURE_HEIGHT * gsScale;
         SDL_GPUTexture *bloomSource = baseTex;
+        u32 postKey = ((u32)ffxOptions.sharpen) | ((u32)ffxOptions.bloom << 3) |
+                      ((u32)ffxOptions.colorGrade << 6) | ((u32)ffxOptions.crt << 9) |
+                      ((u32)ffxOptions.aa << 12);
 
+        if (s_PostTex && s_PostScale == gsScale && s_PostFrameId == ffxFrameCount &&
+            s_PostKey == postKey && s_PostActW == actW && s_PostActH == actH && s_PostSrc == baseTex) {
+            goto capture_interp_post;
+        }
         if (!s_PostTex || s_PostScale != gsScale) {
             SDL_GPUTextureCreateInfo info = {
                 .type = SDL_GPU_TEXTURETYPE_2D, .format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
@@ -1363,6 +1374,7 @@ SDL_GPUTexture *gpuDisplay(SDL_GPUCommandBuffer *commands, const FfxDisplayState
 
             SDL_ReleaseGPUTexture(s_Device, s_PostTex);
             s_PostScale = gsScale;
+            s_PostSrc = NULL;
             s_PostTex = SDL_CreateGPUTexture(s_Device, &info);
             if (!s_PostTex) {
                 ffxFatal("GPU: %s", SDL_GetError());
@@ -1472,6 +1484,11 @@ SDL_GPUTexture *gpuDisplay(SDL_GPUCommandBuffer *commands, const FfxDisplayState
             SDL_PushGPUFragmentUniformData(commands, 0, postUniforms, sizeof(postUniforms));
             SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
             SDL_EndGPURenderPass(pass);
+            s_PostFrameId = ffxFrameCount;
+            s_PostKey = postKey;
+            s_PostActW = actW;
+            s_PostActH = actH;
+            s_PostSrc = baseTex;
             goto capture_interp_post;
         }
     }

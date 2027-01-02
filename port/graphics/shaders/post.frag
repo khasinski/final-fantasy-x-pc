@@ -39,14 +39,12 @@ float lumaOf(vec3 c)
     return dot(c, vec3(0.299, 0.587, 0.114));
 }
 
-/* FXAA 3.11-style edge-directed luma anti-aliasing (mode 1 = balanced, mode 2 = high). */
-vec3 applyFXAA(vec2 uv, vec3 rgbM, float mode)
+/* FXAA 3.11-style edge-directed luma anti-aliasing reusing pre-fetched cardinal neighbors.
+ * Returns edge blend strength in outEdgeBlend so CAS can avoid re-sharpening AA edges. */
+vec3 applyFXAA(vec2 uv, vec3 rgbM, vec3 rgbN, vec3 rgbS, vec3 rgbW, vec3 rgbE, float mode, out float outEdgeBlend)
 {
     vec2 rcp = size.xy;
-    vec3 rgbN  = fetchScene(uv + vec2( 0.0, -rcp.y));
-    vec3 rgbS  = fetchScene(uv + vec2( 0.0,  rcp.y));
-    vec3 rgbW  = fetchScene(uv + vec2(-rcp.x,  0.0));
-    vec3 rgbE  = fetchScene(uv + vec2( rcp.x,  0.0));
+    outEdgeBlend = 0.0;
 
     float lumaM = lumaOf(rgbM);
     float lumaN = lumaOf(rgbN);
@@ -74,7 +72,7 @@ vec3 applyFXAA(vec2 uv, vec3 rgbM, float mode)
     float lumaSub = 2.0 * (lumaNS + lumaWE) + (lumaNW + lumaNE + lumaSW + lumaSE);
     float subpixA = clamp(abs(lumaSub * (1.0 / 12.0) - lumaM) / range, 0.0, 1.0);
     float subpixB = (-2.0 * subpixA + 3.0) * subpixA * subpixA;
-    float subpix = subpixB * subpixB * (mode > 1.5 ? 0.75 : 0.50);
+    float subpix = subpixB * subpixB * (mode > 1.5 ? 0.70 : 0.45);
 
     float edgeHorz = abs(-2.0 * lumaW + lumaNW + lumaSW) + abs(-2.0 * lumaM + lumaNS) * 2.0 + abs(-2.0 * lumaE + lumaNE + lumaSE);
     float edgeVert = abs(-2.0 * lumaN + lumaNW + lumaNE) + abs(-2.0 * lumaM + lumaWE) * 2.0 + abs(-2.0 * lumaS + lumaSW + lumaSE);
@@ -105,7 +103,7 @@ vec3 applyFXAA(vec2 uv, vec3 rgbM, float mode)
     bool doneN = abs(lumaEndN) >= gradScaled;
     bool doneP = abs(lumaEndP) >= gradScaled;
 
-    int maxSteps = mode > 1.5 ? 6 : 3;
+    int maxSteps = mode > 1.5 ? 5 : 3;
     for (int i = 0; i < maxSteps; i++) {
         if (!doneN) {
             posN -= offNP * 1.5;
@@ -130,6 +128,7 @@ vec3 applyFXAA(vec2 uv, vec3 rgbM, float mode)
     bool goodSpan = ((isCloserN ? lumaEndN : lumaEndP) < 0.0) != (lumaM - lumaLocalAvg < 0.0);
     float edgeBlend = goodSpan ? (0.5 - distMin / spanLen) : 0.0;
     float finalOffset = max(edgeBlend, subpix);
+    outEdgeBlend = finalOffset;
 
     vec2 finalUv = uv;
     if (horzSpan) {
@@ -166,16 +165,12 @@ vec3 applyDeband(vec2 uv, vec3 c)
     return applyDebandFromAvg(c, (a + b + d + e) * 0.25);
 }
 
-/* AMD FidelityFX Contrast Adaptive Sharpening (9-tap neighborhood), optionally returning diagonal avg for deband. */
-vec3 applyCAS(vec2 uv, vec3 c, float sharpness, out vec3 diagAvg)
+/* AMD FidelityFX Contrast Adaptive Sharpening reusing pre-fetched cardinal neighbors. */
+vec3 applyCAS(vec2 uv, vec3 c, vec3 n, vec3 s, vec3 w, vec3 e, float sharpness, out vec3 diagAvg)
 {
     vec2 dx = vec2(size.x, 0.0);
     vec2 dy = vec2(0.0, size.y);
 
-    vec3 n  = fetchScene(uv - dy);
-    vec3 s  = fetchScene(uv + dy);
-    vec3 w  = fetchScene(uv - dx);
-    vec3 e  = fetchScene(uv + dx);
     vec3 nw = fetchScene(uv - dx - dy);
     vec3 ne = fetchScene(uv + dx - dy);
     vec3 sw = fetchScene(uv - dx + dy);
@@ -249,13 +244,27 @@ void main()
     vec3 col = fetchScene(uv);
     vec3 diagAvg = col;
     bool ranCas = false;
+    bool needCard = (extra2.x >= 0.5) || (effects.x > 0.001);
+    vec3 n = col, s = col, w = col, e = col;
+    float aaEdge = 0.0;
 
+    if (needCard) {
+        vec2 dx = vec2(size.x, 0.0);
+        vec2 dy = vec2(0.0, size.y);
+        n = fetchScene(uv - dy);
+        s = fetchScene(uv + dy);
+        w = fetchScene(uv - dx);
+        e = fetchScene(uv + dx);
+    }
     if (extra2.x >= 0.5) {
-        col = applyFXAA(uv, col, extra2.x);
+        col = applyFXAA(uv, col, n, s, w, e, extra2.x, aaEdge);
     }
     if (effects.x > 0.001) {
-        col = applyCAS(uv, col, effects.x, diagAvg);
-        ranCas = true;
+        float casAmt = effects.x * (1.0 - clamp(aaEdge * 1.5, 0.0, 0.85));
+        if (casAmt > 0.01) {
+            col = applyCAS(uv, col, n, s, w, e, casAmt, diagAvg);
+            ranCas = true;
+        }
     }
     if (effects.z >= 0.5) {
         col = ranCas ? applyDebandFromAvg(col, diagAvg) : applyDeband(uv, col);
