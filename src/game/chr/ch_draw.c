@@ -7,6 +7,7 @@
 #include "ch_func_check.h"
 #include "ffx_features.h"
 #include "ffx/host_hooks.h"
+#include "detailed_models.h"
 #include "ffx/dma_channel.h"
 #include "ffx/ee_regs.h"
 #include "ffx/chr_cmd.h"
@@ -1153,6 +1154,7 @@ void Ch_DrawMain(void)
     count = 0;
     sceVu0MulMatrix(g_ChrWorldToScreen, Ch_SysGetCameraMatrixPtr(), Ch_SysGetScreenMatrixPtr());
     g_ChrTexFixedUploaded = 0;
+    ffxDetailedBeginFrame();
 
     for (p = g_ChrPool; p != g_ChrPool + g_ChrPoolCount; p++) {
         if (!p->active) {
@@ -1194,7 +1196,9 @@ void Ch_DrawMain(void)
             }
             p->flags.raw |= (1 << CHR_FLAG_SKINNED);
             Apply_Envelope(p);
+            ffxDetailedBeforeCloth(p);
             Sg_ClothStep(p);
+            ffxDetailedAfterSkin(p);
             Ch_PLightCalc(p);
             if (!FLAGS_BIT(p, CHR_FLAG_EFFECT_DRAW_ON)) {
                 p->flags.raw |= (1ULL << CHR_FLAG_EFFECT_DRAW_ON);
@@ -1278,14 +1282,15 @@ void Ch_DrawMain(void)
             g_ChrImagePrevStart = (g_ChrImagePrevEnd = 0x4000) - 1;
             g_ChrClutPrevStart = (g_ChrClutPrevEnd = 0x2EF8) - 1;
             for (p = head; p != 0; p = p->drawNext) {
-                pkt = Ch_EffectPacketAddRefTag(p, Sg_GetSpadPtr());
-                pkt = Ch_TextureUploadDynamic(p, pkt);
-                if ((s32)((u64)p->flags.raw >> CHR_FLAG_FIXED_TEXTURE) & 1) {
-                    pkt = Ch_TextureUploadFixed(p, pkt);
+                Chr *dp = ffxDetailedDrawChr(p);
+                pkt = Ch_EffectPacketAddRefTag(dp, Sg_GetSpadPtr());
+                pkt = Ch_TextureUploadDynamic(dp, pkt);
+                if ((s32)((u64)dp->flags.raw >> CHR_FLAG_FIXED_TEXTURE) & 1) {
+                    pkt = Ch_TextureUploadFixed(dp, pkt);
                 }
                 pkt = SendSpadToMFIFO(pkt);
                 func_0010F9E0(0);
-                Ch_DrawSetPacketParams(p, pkt);
+                Ch_DrawSetPacketParams(dp, pkt);
             }
 
             if (Ch_IsShadowDrawDeferred() == 0) {

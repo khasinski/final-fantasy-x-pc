@@ -20,6 +20,15 @@ _Alignas(0x4000) unsigned char ffxScratchpad[FFX_SCRATCHPAD_SIZE];
 #endif
 _Alignas(64) unsigned char ffxRegisters[FFX_REGISTERS_SIZE];
 Vu0Vec vu0_data_mem[256];      /* shared by VIF0, VU0 helpers and direct EE access */
+unsigned char *ffxShadowMem;
+
+unsigned char *ffxShadowEnsure(void)
+{
+    if (!ffxShadowMem) {
+        ffxShadowMem = (unsigned char *)calloc(1, FFX_SHADOW_SIZE);
+    }
+    return ffxShadowMem;
+}
 
 /* Offset in an array of `count` elements of a type, from one layout to the other; -1 if there is no member. */
 static long long convertOffset(u32 type, u32 count, u32 offset, int toHost)
@@ -145,6 +154,9 @@ void *ffxHostAddress(u32 address)
     if (address - FFX_IMAGE_SIZE < FFX_DEVKIT_SIZE) {
         return ffxDevkit + (address - FFX_IMAGE_SIZE);
     }
+    if (ffxShadowMem && address - FFX_SHADOW_BASE < FFX_SHADOW_SIZE) {
+        return ffxShadowMem + (address - FFX_SHADOW_BASE);
+    }
     if (address - FFX_SCRATCHPAD < FFX_SCRATCHPAD_SIZE) {
         return ffxScratchpad + (address - FFX_SCRATCHPAD);
     }
@@ -175,6 +187,10 @@ int ffxFindEeAddress(const void *pointer, u32 *address)
     }
     if (p - (uptr)ffxDevkit < FFX_DEVKIT_SIZE) {
         *address = (u32)(p - (uptr)ffxDevkit) + FFX_IMAGE_SIZE;
+        return 1;
+    }
+    if (ffxShadowMem && p - (uptr)ffxShadowMem < FFX_SHADOW_SIZE) {
+        *address = FFX_SHADOW_BASE + (u32)(p - (uptr)ffxShadowMem);
         return 1;
     }
     if (p - (uptr)ffxScratchpad < FFX_SCRATCHPAD_SIZE) {
@@ -270,6 +286,9 @@ static void *hostAddressSafe(u32 address)
     }
     if (address - FFX_IMAGE_SIZE < FFX_DEVKIT_SIZE) {
         return ffxDevkit + (address - FFX_IMAGE_SIZE);
+    }
+    if (ffxShadowMem && address - FFX_SHADOW_BASE < FFX_SHADOW_SIZE) {
+        return ffxShadowMem + (address - FFX_SHADOW_BASE);
     }
     if (address - FFX_SCRATCHPAD < FFX_SCRATCHPAD_SIZE) {
         return ffxScratchpad + (address - FFX_SCRATCHPAD);

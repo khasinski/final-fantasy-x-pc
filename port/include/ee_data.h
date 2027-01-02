@@ -7,6 +7,12 @@
 #define FFX_IMAGE_SIZE 0x3000000u
 extern unsigned char ffxImage[];
 
+/* Dedicated host-allocated shadow arena for detailed character models (outside PS2 32 MB RAM). */
+#define FFX_SHADOW_BASE 0x08000000u
+#define FFX_SHADOW_SIZE 0x01400000u /* 20 MB: 10 figures x 2 MB */
+extern unsigned char *ffxShadowMem;
+unsigned char *ffxShadowEnsure(void);
+
 /* Fill the variables from the user's own copy of the executable. Returns 0, or a message if the file is not the PAL version. */
 const char *ffxLoadExecutable(const void *file, unsigned long long size);
 const char *ffxLoadExecutableFile(const char *path);

@@ -146,7 +146,7 @@ void SG_InitBones(Chr *chr)
         b->translation[0] = (float)bi->transX;
         b->translation[1] = (float)bi->transY;
         b->translation[2] = (float)bi->transZ;
-        if (ffxFeatures.forceHighPoly || ffxFeatures.weddingYuna) {
+        if (ffxFeatures.weddingYuna) {
             b->scale[0] = (float)bi->scaleX * (1.0f / 4096.0f);
             b->scale[1] = (float)bi->scaleY * (1.0f / 4096.0f);
             b->scale[2] = (float)bi->scaleZ * (1.0f / 4096.0f);
@@ -305,7 +305,7 @@ void Ch_CbArcMapping(ChrParam *r, ParamTbl *arc_in)
         /* High-poly cutscene models (c101-c105, c121) omit battle camera height & collision radii
          * (leaving camHeight=0, thicknessBtl=1, thicknessBtlCam=1), which causes battle zoom-in
          * cameras to aim at the feet (y=0) and clip into the character/floor. Restore exact c001-c008 values. */
-        if ((ffxFeatures.forceHighPoly || ffxFeatures.weddingYuna) && r->id >= 1 && r->id <= 8) {
+        if (ffxFeatures.weddingYuna && r->id >= 1 && r->id <= 8) {
             static const float kCamH[8] = { 18.0f, 16.5f, 19.0f, 22.0f, 15.0f, 17.0f, 14.0f, 18.0f };
             static const float kThkB[8] = {  6.0f,  5.0f,  5.0f,  7.0f,  6.0f,  4.5f,  7.0f,  6.0f };
             static const float kThkC[8] = {  5.0f,  5.0f,  5.0f,  5.0f,  5.0f,  6.0f,  5.0f,  5.0f };

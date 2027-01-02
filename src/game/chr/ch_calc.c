@@ -682,7 +682,7 @@ void Ch_OptposCalc(Chr *chr)
      * (which mirror chest optPositions[3] and hand optPositions[4] on c001-c008). Without them,
      * Ch_OptposGet falls back to optPositions[0] (root bone at the feet), causing battle zoom-in
      * cameras for attacks and Overdrives to aim at the character's feet and clip through the floor. */
-    if (ffxFeatures.forceHighPoly || ffxFeatures.weddingYuna) {
+    if (ffxFeatures.weddingYuna) {
         if (chr->optPositions[16].w == 0.0f && chr->optPositions[3].w != 0.0f) {
             chr->optPositions[16] = chr->optPositions[3];
         }
@@ -1240,7 +1240,7 @@ void Ch_Mouth(Chr *chr)
             angle = -angle;
         }
         angle = wrap_angle(angle * 3.141592f / 180.0f);
-        if (ffxFeatures.forceHighPoly && chr->id >= 1 && chr->id <= 8 &&
+        if (ffxFeatures.weddingYuna && chr->id >= 1 && chr->id <= 8 &&
             chr->param->mouthRotX == 0.0f && chr->param->mouthRotY == 0.0f && chr->param->mouthRotZ == 0.0f &&
             chr->hdr != 0 && elem < chr->hdr->boneCount) {
             ChrBoneInit *bi = &DISC_GET(ChrBoneInit, chr->hdr->boneInit)[elem];

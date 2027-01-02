@@ -79,7 +79,7 @@ static const Choice s_Qol[] = {
     CHOICE("10x Arena capture", capture10x, s_OffOn, 0, "Capturing 1 fiend counts as 10 for the Monster Arena (max 10)."),
     CHOICE("100% item drops", boostDrops, s_OffOn, 0, "Guarantee post-battle item drops whenever an enemy has a drop item."),
     CHOICE("Lulu Fury fix", luluOverdriveFix, s_OffOn, 0, "Lift Lulu's Fury Overdrive damage penalty and allow Magic Booster."),
-    CHOICE("High-poly party", forceHighPoly, s_OffOn, 0, "Use high-poly cutscene models (c101-c108) for party members and Seymour."),
+    CHOICE("Detailed models", forceHighPoly, s_OffOn, 0, "Use detailed cutscene models (c101-c108, wedding) everywhere with live fingers, mouths and expressions."),
     CHOICE("Wedding Dress Yuna", weddingYuna, s_OffOn, 0, "Mod: Yuna wears her Bevelle wedding dress (c121) with remapped animations & skirt flow."),
     CHOICE("Play as Yuna on field", fieldYuna, s_OffOn, 0, "Mod: Play as Yuna on field maps (combines with Wedding Dress Yuna)."),
     CHOICE("Auto-battle", autoBattle, s_OffOn, 0, "Automatically attack on party turns in battle. F7 toggles anytime."),

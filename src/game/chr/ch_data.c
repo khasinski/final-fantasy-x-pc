@@ -107,7 +107,7 @@ int CDfileSize_CD_EX(int group, int file);
 static u32 s_HiPolySysMot[8][8][128];
 static u8 s_HiPolySysMotLoaded[8];
 
-static int hiPolyRomIndexNoSideEffects(int id)
+int Ch_RomGetNumNoSideEffects(int id)
 {
     int num = id & 0xFFF;
     int kind = (id >> 12) & 0xF;
@@ -131,12 +131,12 @@ u32 Ch_HiPolyFallbackSysMotion(int id, int grp, int idx)
 {
     int slot;
 
-    if (!(ffxFeatures.forceHighPoly || ffxFeatures.weddingYuna || ffxFeatures.fieldYuna) || id < 1 || id > 8 || grp < 0 || grp >= 8 || idx < 0 || idx >= 128) {
+    if (!(ffxFeatures.weddingYuna || ffxFeatures.fieldYuna) || id < 1 || id > 8 || grp < 0 || grp >= 8 || idx < 0 || idx >= 128) {
         return 0;
     }
     slot = id - 1;
     if (!s_HiPolySysMotLoaded[slot]) {
-        int loIdx = hiPolyRomIndexNoSideEffects(id);
+        int loIdx = Ch_RomGetNumNoSideEffects(id);
         s_HiPolySysMotLoaded[slot] = 1;
         if (loIdx >= 0) {
             int group = g_ChrRomModuleByKind[0];
@@ -171,9 +171,7 @@ s32 Ch_DataRead(s32 id)
         if ((ffxFeatures.weddingYuna && id == 2) || (ffxFeatures.weddingYuna && ffxFeatures.fieldYuna && id == 1)) {
             targetId = 121;
         } else if (ffxFeatures.fieldYuna && id == 1) {
-            targetId = ffxFeatures.forceHighPoly ? 102 : 2;
-        } else if (ffxFeatures.forceHighPoly) {
-            targetId = id + 100;
+            targetId = 2;
         }
         if (targetId > 0) {
             s32 hiIdx = Ch_RomGetNum(targetId);

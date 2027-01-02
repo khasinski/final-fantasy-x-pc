@@ -402,7 +402,7 @@ void Ch_SetSysMotion(Chr *chr, int grp, int idx)
 
     if (param->identity.flagsWord & 1) {
     again:
-        if ((ffxFeatures.forceHighPoly || ffxFeatures.weddingYuna || ffxFeatures.fieldYuna) && param->id >= 1 && param->id <= 8) {
+        if ((ffxFeatures.weddingYuna || ffxFeatures.fieldYuna) && param->id >= 1 && param->id <= 8) {
             int motId = (ffxFeatures.fieldYuna && param->id == 1) ? 2 : param->id;
             seq = Ch_HiPolyFallbackSysMotion(motId, grp, idx);
             if (seq != 0) {
@@ -950,7 +950,7 @@ int Ch_SetSequence(Chr *chr, u32 seq)
 
     chr->boneRemap = 0;
     m = chr->param;
-    if (chr->id != grp || ((ffxFeatures.forceHighPoly || ffxFeatures.weddingYuna || ffxFeatures.fieldYuna) && chr->id >= 1 && chr->id <= 8)) {
+    if (chr->id != grp || ((ffxFeatures.weddingYuna || ffxFeatures.fieldYuna) && chr->id >= 1 && chr->id <= 8)) {
         if (m->identity.flagsWord & 1) {
             u32 *arr = m->boneRemaps;
 

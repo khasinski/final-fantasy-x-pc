@@ -319,7 +319,7 @@ static const void *dmaSource(const u32 *tag, u32 quadwords)
         return ffxHostAddress(address);
     }
     address &= 0x0FFFFFFF;
-    if (address < 0x1000 || address + quadwords * 16 > FFX_DEVKIT_END) {
+    if (address < 0x1000 || address + quadwords * 16 > (ffxShadowMem ? FFX_SHADOW_BASE + FFX_SHADOW_SIZE : FFX_DEVKIT_END)) {
         badTag(tag, "a chain");
         return 0;
     }

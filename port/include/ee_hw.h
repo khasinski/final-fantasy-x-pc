@@ -44,6 +44,9 @@ static __inline__ void *ffxFixedAddress(unsigned int address)
     if (address < FFX_DEVKIT_END) {
         return ffxDevkit + (address - FFX_IMAGE_SIZE);
     }
+    if (ffxShadowMem && address - FFX_SHADOW_BASE < FFX_SHADOW_SIZE) {
+        return ffxShadowMem + (address - FFX_SHADOW_BASE);
+    }
     if (address - FFX_SCRATCHPAD <= FFX_SCRATCHPAD_SIZE) {
         return ffxScratchpad + (address - FFX_SCRATCHPAD);
     }
