@@ -18,7 +18,8 @@ Targets **macOS (Apple Silicon)**, **Linux (arm64 / x86-64)**, and **Windows (x8
 - **Native Hardware GPU Renderer (`--renderer hw`)** — SDL3 GPU backend (Metal / Vulkan / D3D12) with GPU 3D static map batching, 1x–5x internal resolution scaling, 8x anisotropic filtering, CAS sharpening, subtle bloom, color polish, and optional CRT filter (`--enhance`). Also includes reference GS (`--renderer gs`) and software (`--renderer soft`) renderers.
 - **Native Widescreen & Ultrawide (`--aspect`)** — `4:3`, `16:10`, `16:9`, `21:9`, and `auto` (matches exact window/monitor ratio, e.g. 3440x1440 without pillarboxes) support, including native widescreen Sphere Grid projection, widescreen Escape settings menu, and automatic FMV letterbox cropping.
 - **High-Fidelity Audio (`--sound iop --audio-hq`)** — Full PS2 IOP SPU2 sound driver with 32-bit float mixing, cubic resampling, and PS2-accurate reverb, plus a native C sound mode (`--sound native`).
-- **High-Poly Party Models (`--high-poly`)** — Use high-polygon cutscene character models in field and battle with skeletal animation retargeting.
+- **Detailed Character Models (`--high-poly`)** — Use detailed cutscene character models (`c101–c108`, plus wedding outfits `c121`/`c122`) everywhere with live toggling, articulated 5-bone fingers, voice-driven talking mouths, and facial expressions/blinks driven by the original models.
+- **Modding & HD Textures (`--mods`, `--dump-textures`)** — Dump decoded RGBA PNG textures from the game and load HD texture, audio, and disc file replacements. See [docs/MODS.md](docs/MODS.md).
 - **Quality-of-Life & Bugfixes** — Quick Save/Load, periodic autosave, Cutscene Skip, Auto-Battle, Free Camera, Save Sphere Anywhere, live performance HUD, 1x–4x game speed, and optional fixes for original PS2 bugs (`--bugfixes on`).
 - **Save Editor (`save-editor/`)** — Edits party, Sphere Grid, equipment, items and story, travels to any chapter, and copies saves between this port, PCSX2 and the HD Remaster. Opens from **Escape → Disc & Saves**.
 - **ATEL Studio Debugger (`--atel-debug`)** — Built-in remote event-script inspector and live editor (`tools/atel_studio.py`).
@@ -61,7 +62,9 @@ Or run `./build/ffx` with no arguments to open the window and select your disc i
 | `--scale 1..5` | Internal resolution multiplier (1x–5x) |
 | `--aspect 4:3\|16:10\|16:9\|21:9\|auto` | Aspect ratio (`auto` matches the window/display ratio; default `4:3`) |
 | `--enhance` | Enable CAS sharpening, subtle bloom, and color polish |
-| `--high-poly` | Use high-poly cutscene models for party characters |
+| `--high-poly` | Use detailed cutscene models (`c101–c108`, wedding) with live fingers, mouths & blinks |
+| `--mods PATH` / `FFX_MODS` | Folder with HD texture, audio, and disc replacements ([docs/MODS.md](docs/MODS.md)) |
+| `--dump-textures DIR` | Export decoded RGBA PNG textures for modding |
 | `--bugfixes on\|off` | Toggle optional fixes for original PS2 bugs |
 | `--sound iop\|native\|null` | IOP SPU2 driver (`iop`, default in window), native C audio (`native`), or silent (`null`) |
 | `--audio-hq` | Enable 32-bit float cubic-resampled SPU2 audio |
