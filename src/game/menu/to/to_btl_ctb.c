@@ -363,7 +363,11 @@ void TOBtlDrawCtbWindow(int x, int y)
         TOMkpShapeXY(MENU_SHAPE_CTB_MORE_BELOW, x + CTB_WINDOW_WIDTH, y + CTB_WINDOW_HEIGHT);
     }
     TOMkpScrollBar(x + 2, y, 4, CTB_WINDOW_HEIGHT, CTB_TURNS, CTB_VISIBLE_ROWS, g_TOBtlCtbTopIndex);
-    TOMakePktScissor(x, y, x + CTB_WINDOW_WIDTH, y + CTB_WINDOW_HEIGHT);
+    if (x + CTB_WINDOW_WIDTH >= MENU_SCREEN_W) {
+        TOMakePktScissor(0, y, MENU_SCREEN_W - 1, y + CTB_WINDOW_HEIGHT);
+    } else {
+        TOMakePktScissor(x, y, x + CTB_WINDOW_WIDTH, y + CTB_WINDOW_HEIGHT);
+    }
     for (i = 0; i < CTB_POOL_SIZE; i++) {
         CtbWindowEntry *entry = g_TOBtlCtbWindowPtrs[i];
         if (entry != 0) {
@@ -380,7 +384,11 @@ void TOBtlDrawCtbWindow(int x, int y)
         }
     }
     if (g_TOBtlMenuWindowStack[g_BtlActionDepth].isTarget == 1) {
-        TODrawScissorXYWH(x - CTB_CURSOR_MARGIN, y, CTB_WINDOW_WIDTH + CTB_CURSOR_MARGIN, CTB_WINDOW_HEIGHT);
+        if (x + CTB_WINDOW_WIDTH >= MENU_SCREEN_W) {
+            TODrawScissorXYWH(0, y, MENU_SCREEN_W - 1, CTB_WINDOW_HEIGHT);
+        } else {
+            TODrawScissorXYWH(x - CTB_CURSOR_MARGIN, y, CTB_WINDOW_WIDTH + CTB_CURSOR_MARGIN, CTB_WINDOW_HEIGHT);
+        }
         rowX = x;
         for (i = 0; i < CTB_TURNS; i++) {
             rowY = y + g_TOBtlCtbWindowPtrs[i]->y + g_TOBtlCtbScrollPos;

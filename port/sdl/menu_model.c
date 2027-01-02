@@ -43,7 +43,7 @@ static const char *const s_Volume[] = { "0%", "5%", "10%", "15%", "20%", "25%", 
 static const Choice s_Graphics[] = {
     CHOICE("Fullscreen", fullscreen, s_OffOn, 0, "Use the whole screen. F11 does the same."),
     CHOICE("Aspect ratio", aspect, s_Aspect, 1, "Wide scenes show more at the sides. Movies and menus stay 4:3."),
-    CHOICE("Pin minimap to edge", wideHudEdge, s_OffOn, 0, "Move the corner minimap to the widescreen edge instead of the 4:3 safe area."),
+    CHOICE("Pin HUD to edges", wideHudEdge, s_OffOn, 0, "Move the field minimap and battle HUD (command menu, status, CTB bar) to the widescreen edges."),
     CHOICE("Resolution", resolution, s_Resolution, 1, "How finely the GPU draws. 1x is the original, 512 by 416."),
     CHOICE("Picture scaling", scaling, s_Scaling, 0, "How the game's picture is enlarged to the window."),
     CHOICE("Sharpening (CAS)", sharpen, s_Sharpen, 1, "AMD FidelityFX Contrast Adaptive Sharpening without ringing."),

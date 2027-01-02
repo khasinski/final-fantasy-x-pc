@@ -17,6 +17,7 @@
 #include "ffx/op_pad.h"
 #include "ffx/btl_menu_window.h"
 #include "ffx/menu_screens.h"
+#include "ffx/host_hooks.h"
 
 extern char g_TOBtlWindowSeqDumm79[];
 
@@ -155,6 +156,7 @@ void TOControlBtlWindow(void)
 void TODrawBtlWindow(void)
 {
     int i;
+    int wideDx = (ffxWide < 1.0f && ffxWideHudEdge()) ? (int)(((1.0f - ffxWide) * 256.0f) / ffxWide + 0.5f) : 0;
 
     if (g_TOBtlWindowActive == 0) {
         return;
@@ -170,7 +172,10 @@ void TODrawBtlWindow(void)
         return;
     }
     if (g_TOBtlStatusWinDisp == 1) {
+        s16 savedX = g_TOBtlStatusWinX;
+        g_TOBtlStatusWinX = (s16)(savedX + wideDx);
         TOBtlDrawStatusWin();
+        g_TOBtlStatusWinX = savedX;
     }
     TOBtlDrawEnemyLimit();
     TOBtlDrawLibraWindow();
@@ -180,17 +185,30 @@ void TODrawBtlWindow(void)
     TOBtlDrawLimitTimer();
     if (g_TOBtlActiveChrMask != 0) {
         TOBtlDrawActiveChrCursor(g_TOBtlActiveChrIdx);
-        TOBtlDrawCtbWindow(g_TOBtlCtbWindowX, g_TOBtlCtbWindowY);
+        TOBtlDrawCtbWindow(g_TOBtlCtbWindowX + wideDx, g_TOBtlCtbWindowY);
         for (i = 0; i < BTL_WINDOW_STACK_DEPTH; i++) {
             if (g_TOBtlMenuWindowStack[i].state >= BTL_WIN_OPEN) {
                 BattleMenuCallback fn = g_TOBtlMenuWindowStack[i].render;
                 if (fn != 0) {
-                    fn(&g_TOBtlMenuWindowStack[i]);
+                    if (wideDx && i == 0 && g_TOBtlMenuWindowStack[i].kind == BTL_WINDOW_MAIN) {
+                        s16 savedPosX = g_TOBtlMenuWindowStack[i].posX;
+                        s16 savedFrameX = g_TOBtlMenuWindowStack[i].frame[0];
+                        s16 savedAreaX = g_TOBtlMenuWindowStack[i].area[0];
+                        g_TOBtlMenuWindowStack[i].posX = (s16)(savedPosX - wideDx);
+                        g_TOBtlMenuWindowStack[i].frame[0] = (s16)(savedFrameX - wideDx);
+                        g_TOBtlMenuWindowStack[i].area[0] = (s16)(savedAreaX - wideDx);
+                        fn(&g_TOBtlMenuWindowStack[i]);
+                        g_TOBtlMenuWindowStack[i].posX = savedPosX;
+                        g_TOBtlMenuWindowStack[i].frame[0] = savedFrameX;
+                        g_TOBtlMenuWindowStack[i].area[0] = savedAreaX;
+                    } else {
+                        fn(&g_TOBtlMenuWindowStack[i]);
+                    }
                 }
             }
         }
         TOBtlDrawHelpWin();
-        TOBtlDrawInfoWin(toTarget.selectedId, 20, 70);
+        TOBtlDrawInfoWin(toTarget.selectedId, 20 - wideDx, 70);
         TOBtlDrawInfoWinMes(toTarget.selectedId);
     }
     TODrawScissorXYWH(0, 0, MENU_SCREEN_W - 1, MENU_SCREEN_H - 1);
