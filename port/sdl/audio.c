@@ -18,6 +18,42 @@ typedef struct Samples {
 static SDL_AudioStream *s_Stream;
 static int s_Adjust, s_Min = TOO_MUCH, s_Max;
 static unsigned s_Writes, s_Empty, s_Dropped;
+static Uint64 s_TurboLastNs, s_TurboFracNs;
+
+int sdlTurboNormalAudio(void)
+{
+    int on = ffxOptions.window && !ffxOptions.wave && !ffxCutsceneSkipActive &&
+             sdlSettings.turboNormalAudio && (sdlFastForward() || sdlSpeed() > 100);
+    if (!on) {
+        s_TurboLastNs = 0;
+        s_TurboFracNs = 0;
+    }
+    return on;
+}
+
+u32 sdlTurboAudioSamplesDue(u32 maxPerVsync)
+{
+    Uint64 now = SDL_GetTicksNS();
+    Uint64 dt, num, samples;
+    u32 cap = maxPerVsync * 2u;
+
+    if (!s_TurboLastNs || now <= s_TurboLastNs) {
+        s_TurboLastNs = now;
+        return 0;
+    }
+    dt = now - s_TurboLastNs;
+    s_TurboLastNs = now;
+    if (dt > 100000000ULL) { /* clamp >100 ms stalls */
+        dt = 100000000ULL;
+    }
+    num = dt * (Uint64)RATE + s_TurboFracNs;
+    samples = num / 1000000000ULL;
+    s_TurboFracNs = num % 1000000000ULL;
+    if (samples > cap) {
+        samples = cap;
+    }
+    return (u32)samples;
+}
 
 /* Pitch-independent OLA time-scaler state (active only when speed > 100% or fast-forwarding) */
 static float s_Hann[OLA_WIN];
@@ -199,7 +235,7 @@ static void soundOnMain(void *arg)
     if (waiting < 0) {
         goto error;
     }
-    if (speed > 100 || fast) {
+    if ((speed > 100 || fast) && !sdlTurboNormalAudio()) {
         float rate = fast ? (waiting > stock ? (float)MOST_SPEED : 4.0f) : (float)speed / 100.0f;
 
         outCount = olaProcess(samples->data, samples->count, rate, stretched, OLA_CAP);

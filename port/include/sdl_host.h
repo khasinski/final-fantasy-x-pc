@@ -31,5 +31,7 @@ const char *sdlAskDisc(void);                      /* the image of the settings,
 /* audio.c: count samples for two loudspeakers, 48000 in a second */
 void sdlSoundReport(void);
 void sdlSound(const s16 *data, u32 count);
+int sdlTurboNormalAudio(void);
+u32 sdlTurboAudioSamplesDue(u32 maxPerVsync);
 
 #endif

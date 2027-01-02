@@ -132,6 +132,21 @@ static void vsync(unsigned int count)
 {
     (void)count;
     if (s_State > 0) {
+#ifdef FFX_SDL
+        if (sdlTurboNormalAudio()) {
+            u32 due = sdlTurboAudioSamplesDue(samplesPerVsync());
+            u32 i;
+
+            for (i = 0; i < due; i++) {
+                sample();
+            }
+            s_Ahead = 0;
+            if (s_Count >= samplesPerVsync() / 2) {
+                flush();
+            }
+            return;
+        }
+#endif
         for (s_Ahead -= (s64)samplesPerVsync(); s_Ahead < 0;) {
             sample();
         }

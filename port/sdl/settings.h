@@ -27,7 +27,7 @@ typedef struct Settings {
     int sharpen, bloom, colorGrade, crt, aniso;
     int smoothPacing, cameraSmooth, fpsCap, interpolate;
     int volume;                 /* 0 to VOLUME_STEPS */
-    int mute, muteInBackground;
+    int mute, muteInBackground, turboNormalAudio;
     int speed;                  /* index of settingsSpeeds */
     int pal60;
     int pauseInBackground;

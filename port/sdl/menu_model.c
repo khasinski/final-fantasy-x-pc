@@ -29,6 +29,7 @@ static const char *const s_Aniso[] = { "Off", "4x", "8x" };
 static const char *const s_FpsCap[] = { "Original (50/60 Hz)", "60 FPS", "120 FPS", "144 FPS", "Monitor Refresh" };
 static const char *const s_Renderer[] = { "GS Accurate", "Software", "Native GPU" };
 static const char *const s_Speed[] = { "1x", "1.5x", "2x", "3x", "4x", "8x" };
+static const char *const s_TurboAudio[] = { "Fast", "Normal" };
 static const char *const s_Encounters[] = { "Normal", "None", "More (3x)" };
 static const char *const s_BugfixPreset[] = { "Vanilla", "Recommended" };
 static const char *const s_ButtonPrompts[] = { "Auto", "PlayStation", "Xbox", "Nintendo", "Keyboard" };
@@ -61,6 +62,7 @@ static const Choice s_Audio[] = {
     CHOICE("Volume", volume, s_Volume, 1, "Volume of music, voices and effects together."),
     CHOICE("Sound", mute, s_OnOff, 0, "Silence everything without changing the volume."),
     CHOICE("In background", muteInBackground, s_OnOff, 0, "Sound while another window is in front."),
+    CHOICE("Turbo audio", turboNormalAudio, s_TurboAudio, 0, "Normal keeps music at 1x speed during Tab turbo; Fast speeds up audio with the game."),
 };
 static const Choice s_Game[] = {
     CHOICE("Game speed", speed, s_Speed, 1, "F3 cycles speed. Hold Tab: as fast as possible."),
