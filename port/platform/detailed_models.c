@@ -4,8 +4,8 @@
  * in PS2 32 MB RAM so physics, saves, cameras, and Cache_SweepBG budgets are 100% unchanged.
  * Right before drawing, a shadow Chr holding the detailed cutscene model (c101-c108, c121, c122)
  * in our host-allocated shadow arena (FFX_SHADOW_BASE) is posed from the low-poly skeleton
- * (with articulated 5-bone fingers), skinned via native Apply_Envelope, stepped via Sg_ClothStep,
- * and substituted for the draw call.
+ * (with articulated 5-bone fingers, voice-driven talking mouths, and facial expressions),
+ * skinned via native Apply_Envelope, stepped via Sg_ClothStep, and substituted for drawing.
  *
  * Toggling ffxFeatures.forceHighPoly takes effect live on the very next frame with zero map reload.
  */
@@ -53,7 +53,9 @@ enum {
     DM_SLICE_SIZE = FFX_SHADOW_SIZE / DM_FIGURES, /* 2 MB per figure */
     DM_MAX_BONES = 300,
     DM_MAX_FINGERS = 10,
-    DM_MAX_MOUTH_BONES = 16
+    DM_MAX_MOUTH_BONES = 16,
+    DM_MAX_TALKS = 3,
+    DM_GROUP_EVENTS = 12
 };
 
 /* 3x3 column-major rotation/scale + translation, matching ChrSlot.baseMatrix + pos. */
@@ -61,6 +63,11 @@ typedef struct Turn {
     float m[3][3]; /* [col][row] */
     float p[3];
 } Turn;
+
+/* A bone's local transform under its parent: rotation (deg), translation, scale. */
+typedef struct Nine {
+    float v[9];
+} Nine;
 
 static Turn turnIdentity(void)
 {
@@ -171,6 +178,34 @@ static Turn turnHalf(Turn t)
     return r;
 }
 
+static Turn turnFromNine(Nine n)
+{
+    const float kDeg = 3.14159265f / 180.0f;
+    Turn t = turnMul(turnMul(turnAbout(2, n.v[2] * kDeg), turnAbout(1, n.v[1] * kDeg)),
+                     turnAbout(0, n.v[0] * kDeg));
+    int i, r;
+
+    for (i = 0; i < 3; i++) {
+        for (r = 0; r < 3; r++) {
+            t.m[i][r] *= n.v[6 + i];
+        }
+        t.p[i] = n.v[3 + i];
+    }
+    return t;
+}
+
+static Nine nineBetween(Nine a, Nine b, float t)
+{
+    Nine r;
+    int i;
+
+    for (i = 0; i < 9; i++) {
+        float d = (i < 3) ? remainderf(b.v[i] - a.v[i], 360.0f) : (b.v[i] - a.v[i]);
+        r.v[i] = a.v[i] + d * t;
+    }
+    return r;
+}
+
 static Turn slotGetMatrix(const ChrSlot *slot)
 {
     Turn r;
@@ -211,6 +246,24 @@ typedef struct Finger {
     u16 hand, first, nearBone, farBone;
 } Finger;
 
+/* A talking clip in CD Group 12 (events): relIdx = index relative to g_CdSys.groupOffsets[12]. */
+typedef struct TalkSpec {
+    u32 relIdx;
+    u32 at;
+    u32 first;
+    u32 count;
+} TalkSpec;
+
+typedef struct FaceSpec {
+    int mouthCount;
+    u16 mouthBones[DM_MAX_MOUTH_BONES];
+    u16 jaw, lower, upper;
+    int talkCount;
+    TalkSpec talks[DM_MAX_TALKS];
+    u16 whose; /* non-zero for wedding models: motion clips belong to this boneCount */
+    u16 mouthBonesThere[DM_MAX_MOUTH_BONES];
+} FaceSpec;
+
 typedef struct Kind {
     u16 id;           /* low-poly Chr.id (1..8, 43, 44) */
     u16 targetId;     /* detailed model id (101..108, 121, 122) */
@@ -218,9 +271,7 @@ typedef struct Kind {
     u16 simple;       /* low-poly skeleton bone count */
     int fingerCount;
     Finger fingers[DM_MAX_FINGERS];
-    int clearMouthFrom; /* wedding models: don't copy low-poly jaw from boneRemap */
-    int mouthBoneCount;
-    u16 mouthBones[DM_MAX_MOUTH_BONES];
+    FaceSpec face;
 } Kind;
 
 static const Kind s_Kinds[DM_FIGURES] = {
@@ -228,53 +279,98 @@ static const Kind s_Kinds[DM_FIGURES] = {
     { 1, 101, 217, 136, 10,
       { {17, 23, 18, 19}, {17, 33, 18, 19}, {17, 28, 20, 21}, {17, 38, 20, 21}, {17, 43, 22, 0},
         {63, 79, 44, 45}, {63, 69, 44, 45}, {63, 84, 46, 47}, {63, 74, 46, 47}, {63, 89, 48, 0} },
-      0, 0, { 0 } },
+      { 12, {104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115}, 104, 105, 113,
+        3, { {4036, 361048, 20, 200}, {3459, 445816, 0, 179}, {2019, 565832, 1300, 200} },
+        0, { 0 } } },
     /* 1: Yuna c002 -> c102 */
     { 2, 102, 225, 142, 10,
       { {17, 28, 18, 19}, {17, 33, 18, 19}, {17, 23, 20, 21}, {17, 38, 20, 21}, {17, 43, 22, 0},
         {62, 78, 43, 44}, {62, 73, 43, 44}, {62, 83, 45, 46}, {62, 68, 45, 46}, {62, 88, 47, 0} },
-      0, 0, { 0 } },
+      { 10, {103, 104, 105, 106, 109, 110, 111, 112, 113, 114}, 103, 104, 112,
+        3, { {4036, 510104, 200, 200}, {1701, 355024, 160, 200}, {2019, 1608552, 680, 200} },
+        0, { 0 } } },
     /* 2: Auron c003 -> c103 */
     { 3, 103, 243, 153, 10,
       { {95, 122, 60, 61}, {95, 117, 60, 61}, {95, 112, 58, 59}, {95, 107, 58, 59}, {95, 127, 57, 0},
         {168, 180, 108, 109}, {168, 185, 108, 109}, {168, 190, 106, 107}, {168, 195, 106, 107}, {168, 175, 105, 0} },
-      0, 0, { 0 } },
+      { 11, {49, 50, 51, 52, 53, 54, 55, 70, 71, 72, 73}, 49, 50, 71,
+        3, { {2021, 744872, 160, 200}, {5746, 158888, 40, 200}, {4470, 208968, 40, 200} },
+        0, { 0 } } },
     /* 3: Kimahri c004 -> c104 */
     { 4, 104, 232, 156, 10,
       { {64, 70, 33, 34}, {64, 75, 33, 34}, {64, 80, 31, 32}, {64, 85, 31, 32}, {64, 90, 29, 30},
         {110, 121, 56, 57}, {110, 131, 56, 57}, {110, 126, 58, 59}, {110, 116, 58, 59}, {110, 136, 60, 61} },
-      0, 0, { 0 } },
+      { 10, {25, 26, 27, 28, 29, 30, 38, 40, 41, 44}, 25, 26, 26,
+        3, { {5728, 232904, 40, 200}, {1680, 116744, 0, 149}, {3459, 786088, 0, 200} },
+        0, { 0 } } },
     /* 4: Wakka c005 -> c105 */
     { 5, 105, 218, 134, 10,
       { {94, 115, 54, 55}, {94, 110, 54, 55}, {94, 105, 51, 52}, {94, 100, 51, 52}, {94, 120, 53, 0},
         {141, 162, 81, 82}, {141, 157, 81, 82}, {141, 152, 79, 80}, {141, 147, 79, 80}, {141, 167, 78, 0} },
-      0, 0, { 0 } },
+      { 11, {45, 46, 47, 48, 51, 69, 70, 71, 72, 73, 74}, 45, 46, 70,
+        3, { {3946, 185648, 200, 200}, {1803, 819384, 0, 196}, {2399, 250344, 1300, 200} },
+        0, { 0 } } },
     /* 5: Lulu c006 -> c106 */
     { 6, 106, 260, 181, 10,
       { {90, 106, 92, 93}, {90, 111, 92, 93}, {90, 116, 90, 91}, {90, 101, 90, 91}, {90, 96, 94, 0},
         {135, 151, 117, 118}, {135, 156, 117, 118}, {135, 161, 115, 116}, {135, 146, 115, 116}, {135, 141, 119, 0} },
-      0, 0, { 0 } },
+      { 10, {212, 213, 214, 215, 216, 217, 233, 234, 235, 236}, 212, 213, 234,
+        3, { {3459, 927624, 140, 200}, {1012, 287064, 260, 200}, {2433, 1329136, 500, 200} },
+        0, { 0 } } },
     /* 6: Rikku c007 -> c107 */
     { 7, 107, 244, 162, 10,
       { {15, 26, 17, 18}, {15, 31, 17, 18}, {15, 36, 19, 20}, {15, 41, 19, 20}, {15, 46, 16, 0},
         {72, 78, 49, 50}, {72, 83, 49, 50}, {72, 88, 51, 52}, {72, 93, 51, 52}, {72, 98, 48, 0} },
-      0, 0, { 0 } },
+      { 10, {160, 161, 162, 163, 164, 165, 166, 167, 168, 169}, 160, 161, 167,
+        3, { {5045, 126208, 140, 200}, {2433, 1446832, 0, 200}, {3459, 1128576, 20, 200} },
+        0, { 0 } } },
     /* 7: Seymour c008 -> c108 */
     { 8, 108, 238, 156, 10,
       { {148, 164, 108, 109}, {148, 169, 108, 109}, {148, 174, 110, 111}, {148, 159, 110, 111}, {148, 154, 107, 0},
         {194, 210, 135, 136}, {194, 205, 135, 136}, {194, 200, 133, 134}, {194, 215, 133, 134}, {194, 220, 137, 0} },
-      0, 0, { 0 } },
-    /* 8: Bride Yuna c043 -> c121 */
+      { 10, {99, 100, 101, 102, 103, 104, 118, 119, 120, 121}, 99, 103, 119,
+        3, { {3549, 1340032, 740, 200}, {3748, 682608, 100, 200}, {2364, 123016, 60, 200} },
+        0, { 0 } } },
+    /* 8: Bride Yuna c043 -> c121 (uses Yuna's 225-bone talk clips) */
     { 43, 121, 278, 197, 10,
       { {21, 27, 24, 25}, {21, 42, 24, 25}, {21, 32, 22, 23}, {21, 37, 22, 23}, {21, 47, 26, 0},
         {67, 78, 49, 50}, {67, 93, 49, 50}, {67, 83, 47, 48}, {67, 88, 47, 48}, {67, 73, 51, 0} },
-      1, 6, { 109, 110, 114, 115, 116, 117 } },
-    /* 9: Groom Seymour c044 -> c122 */
+      { 6, {109, 110, 114, 115, 116, 117}, 109, 110, 117,
+        3, { {4036, 510104, 200, 200}, {1701, 355024, 160, 200}, {2019, 1608552, 680, 200} },
+        225, {103, 104, 109, 110, 111, 112} } },
+    /* 9: Groom Seymour c044 -> c122 (uses Seymour's 238-bone talk clips) */
     { 44, 122, 220, 141, 10,
       { {129, 135, 92, 93}, {129, 140, 92, 93}, {129, 145, 94, 95}, {129, 150, 94, 95}, {129, 155, 91, 0},
         {175, 181, 119, 120}, {175, 186, 119, 120}, {175, 191, 117, 118}, {175, 196, 117, 118}, {175, 201, 121, 0} },
-      1, 7, { 83, 84, 88, 104, 105, 106, 107 } }
+      { 7, {83, 84, 88, 104, 105, 106, 107}, 83, 84, 105,
+        3, { {3549, 1340032, 740, 200}, {3748, 682608, 100, 200}, {2364, 123016, 60, 200} },
+        238, {99, 103, 102, 118, 119, 120, 121} } }
 };
+
+typedef struct TalkClip {
+    u32 count;
+    int boneCount;
+    Nine *frames; /* [count * boneCount] */
+    float *open;  /* [count], normalized 0..1 */
+} TalkClip;
+
+typedef struct MouthState {
+    Nine shut[DM_MAX_MOUTH_BONES];
+    Nine now[DM_MAX_MOUTH_BONES];
+    int hasNow;
+    int talkCount;
+    TalkClip talks[DM_MAX_TALKS];
+    int talking;
+    int heard;
+    u64 since;
+    u64 last;
+    int talkIdx;
+    int turn;
+    float at;
+    float much;
+    float loud;
+    float loudest;
+} MouthState;
 
 typedef struct ShadowFigure {
     int tried;
@@ -286,6 +382,7 @@ typedef struct ShadowFigure {
     u16 from[DM_MAX_BONES];
     u16 parent[DM_MAX_BONES];
     Turn rest[DM_MAX_BONES];
+    MouthState mouth;
     struct {
         int seen;
         int anew;
@@ -298,12 +395,29 @@ typedef struct ShadowFigure {
 static ShadowFigure s_Figures[DM_FIGURES];
 static int s_WasOn;
 static u64 s_FrameCounter;
+static int s_FrameSpeechLevel;
+
+/* Single-entry decoded event-file cache used while loading a figure's clips. */
+static struct {
+    int relIdx;
+    u8 *data;
+    u32 size;
+} s_FileCache = { -1, NULL, 0 };
 
 static int detailedLog(void)
 {
     static int on = -1;
     if (on < 0) {
         on = getenv("FFX_DETAILED_LOG") != NULL;
+    }
+    return on;
+}
+
+static int mouthLog(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        on = getenv("FFX_MOUTH_LOG") != NULL;
     }
     return on;
 }
@@ -315,7 +429,6 @@ static int figureOf(const Chr *simple)
     if (!simple || !simple->hdr) {
         return -1;
     }
-    /* When fieldYuna is active, id=1 (Tidus) loads Yuna's low-poly c002 (142 bones). */
     if (ffxFeatures.fieldYuna && simple->id == 1 && simple->hdr->boneCount == s_Kinds[1].simple) {
         return 1;
     }
@@ -327,24 +440,122 @@ static int figureOf(const Chr *simple)
     return -1;
 }
 
-static int containsU16(const u16 *arr, int count, u16 val)
+static int findU16(const u16 *arr, int count, u16 val)
 {
     int i;
     for (i = 0; i < count; i++) {
         if (arr[i] == val) {
-            return 1;
+            return i;
         }
     }
-    return 0;
+    return -1;
 }
 
-/* Read a character model file directly from the disc FAT (region-independent via Ch_RomGetNumNoSideEffects). */
+static u16 rdU16(const u8 *d, u32 size, u32 a)
+{
+    u16 v = 0;
+    if (a + 2 <= size) {
+        memcpy(&v, d + a, 2);
+    }
+    return v;
+}
+
+static u32 rdU32(const u8 *d, u32 size, u32 a)
+{
+    u32 v = 0;
+    if (a + 4 <= size) {
+        memcpy(&v, d + a, 4);
+    }
+    return v;
+}
+
+/* Read & decompress a file from a CD group (region-independent via g_CdSys.groupOffsets). */
+static u8 *readGroupFileAlloc(int group, int relIdx, u32 *outSize)
+{
+    int fatIdx, compressed;
+    u32 *fat, startSec, endSec, sectors, storedBytes, rawBytes;
+    u8 *raw, *dst;
+
+    *outSize = 0;
+    if (!g_CdSys.fat || !g_CdSys.groupOffsets || relIdx < 0) {
+        return NULL;
+    }
+    fatIdx = g_CdSys.groupOffsets[group] + relIdx;
+    if (fatIdx < 0) {
+        return NULL;
+    }
+    fat = (u32 *)g_CdSys.fat + fatIdx;
+    if (*fat & 0x800000u) {
+        return NULL;
+    }
+    startSec = (u32)cd_module_file_sector(group, relIdx);
+    endSec = fat[1] & 0x3FFFFFu;
+    if (endSec <= (*fat & 0x3FFFFFu)) {
+        return NULL;
+    }
+    sectors = endSec - (*fat & 0x3FFFFFu);
+    if (sectors == 0 || sectors > 2048) {
+        return NULL;
+    }
+    storedBytes = (sectors << 11) - ((*fat >> 24) << 3);
+    compressed = (*fat & 0x400000u) != 0;
+    rawBytes = sectors << 11;
+
+    raw = (u8 *)malloc(rawBytes);
+    if (!raw) {
+        return NULL;
+    }
+    if (ffxDiscRead(startSec, sectors, raw) != 0) {
+        free(raw);
+        return NULL;
+    }
+    if (!compressed) {
+        *outSize = storedBytes;
+        return raw;
+    }
+    if (storedBytes >= 5 && (raw[0] == 1 || raw[0] == 2)) {
+        u32 unpacked = (u32)raw[1] | ((u32)raw[2] << 8) | ((u32)raw[3] << 16) | ((u32)raw[4] << 24);
+        if (unpacked > 0 && unpacked <= (4u << 20)) {
+            dst = (u8 *)malloc(unpacked + 0x1000);
+            if (dst) {
+                sa_decode(dst, raw);
+                free(raw);
+                *outSize = unpacked;
+                return dst;
+            }
+        }
+    }
+    free(raw);
+    return NULL;
+}
+
+static const u8 *getEventFileCached(int relIdx, u32 *outSize)
+{
+    if (s_FileCache.relIdx == relIdx && s_FileCache.data) {
+        *outSize = s_FileCache.size;
+        return s_FileCache.data;
+    }
+    free(s_FileCache.data);
+    s_FileCache.data = readGroupFileAlloc(DM_GROUP_EVENTS, relIdx, &s_FileCache.size);
+    s_FileCache.relIdx = s_FileCache.data ? relIdx : -1;
+    *outSize = s_FileCache.size;
+    return s_FileCache.data;
+}
+
+static void clearFileCache(void)
+{
+    free(s_FileCache.data);
+    s_FileCache.data = NULL;
+    s_FileCache.size = 0;
+    s_FileCache.relIdx = -1;
+}
+
+/* Read a character model archive directly into the shadow slice buffer. */
 static u32 readModelArchive(int targetId, u8 *dst, u32 maxBytes)
 {
-    int romIdx, group, fatIdx, compressed;
-    u32 *fat, startSec, endSec, sectors, storedBytes, rawBytes;
-    u8 *raw;
-    u32 outSize = 0;
+    int romIdx, group;
+    u32 sz = 0;
+    u8 *buf;
 
     if (!g_CdSys.fat || !g_CdSys.groupOffsets) {
         return 0;
@@ -354,51 +565,175 @@ static u32 readModelArchive(int targetId, u8 *dst, u32 maxBytes)
         return 0;
     }
     group = g_ChrRomModuleByKind[0];
-    fatIdx = g_CdSys.groupOffsets[group] + romIdx;
-    fat = (u32 *)g_CdSys.fat + fatIdx;
-    if (*fat & 0x800000u) {
+    buf = readGroupFileAlloc(group, romIdx, &sz);
+    if (!buf) {
         return 0;
     }
-    startSec = (u32)cd_module_file_sector(group, romIdx);
-    endSec = fat[1] & 0x3FFFFFu;
-    if (endSec <= (*fat & 0x3FFFFFu)) {
+    if (sz > maxBytes) {
+        free(buf);
         return 0;
     }
-    sectors = endSec - (*fat & 0x3FFFFFu);
-    if (sectors == 0 || sectors > 2048) {
-        return 0;
-    }
-    storedBytes = (sectors << 11) - ((*fat >> 24) << 3);
-    compressed = (*fat & 0x400000u) != 0;
-    rawBytes = sectors << 11;
+    memcpy(dst, buf, sz);
+    free(buf);
+    return sz;
+}
 
-    if (!compressed) {
-        if (rawBytes > maxBytes) {
-            return 0;
-        }
-        if (ffxDiscRead(startSec, sectors, dst) != 0) {
-            return 0;
-        }
-        return storedBytes;
+/* Decode a slice [first .. first+count) of FFX motion curves for a subset of bones. */
+static Nine *decodeMotionPiece(const TalkSpec *w, const u16 *which, int whichCount,
+                               const Nine *plain, u16 expectedBones)
+{
+    u32 dSize = 0;
+    const u8 *d = getEventFileCached((int)w->relIdx, &dSize);
+    u32 bits, at, i, f;
+    Nine *out;
+    int b, c;
+
+    if (!d || w->at + 16 > dSize || whichCount <= 0 || w->count == 0) {
+        return NULL;
+    }
+    if (rdU16(d, dSize, w->at + 2) != expectedBones || rdU16(d, dSize, w->at) < w->first + w->count) {
+        return NULL;
+    }
+    bits = w->at + rdU32(d, dSize, w->at + 8);
+    at = w->at + rdU32(d, dSize, w->at + 12);
+
+    out = (Nine *)calloc((size_t)w->count * (size_t)whichCount, sizeof(Nine));
+    if (!out) {
+        return NULL;
     }
 
-    raw = (u8 *)malloc(rawBytes);
-    if (!raw) {
-        return 0;
-    }
-    if (ffxDiscRead(startSec, sectors, raw) != 0) {
-        free(raw);
-        return 0;
-    }
-    if (storedBytes >= 5 && (raw[0] == 1 || raw[0] == 2)) {
-        u32 unpacked = (u32)raw[1] | ((u32)raw[2] << 8) | ((u32)raw[3] << 16) | ((u32)raw[4] << 24);
-        if (unpacked > 0 && unpacked <= maxBytes) {
-            sa_decode(dst, raw);
-            outSize = unpacked;
+    for (i = 0; i < (u32)expectedBones * 9u; i++) {
+        u32 wordOff = bits + (i / 32u) * 8u + ((i % 32u) / 16u) * 4u;
+        u32 kind = (rdU32(d, dSize, wordOff) >> ((i % 16u) * 2u)) & 3u;
+        int boneIdx = findU16(which, whichCount, (u16)(i / 9u));
+        int curve = (int)(i % 9u);
+
+        if (kind < 3u) {
+            int val = (kind == 0u) ? 0 : (kind == 1u) ? 4096 : (s16)rdU16(d, dSize, at);
+            if (kind == 2u) {
+                at += 2u;
+            }
+            if (boneIdx >= 0) {
+                float fv = (curve < 3) ? ((float)val * 360.0f / 4096.0f)
+                         : (curve < 6) ? (float)val
+                                       : ((float)val / 4096.0f);
+                for (f = 0; f < w->count; f++) {
+                    out[f * (u32)whichCount + (u32)boneIdx].v[curve] = fv;
+                }
+            }
+            continue;
+        }
+        {
+            u32 len = (u32)rdU16(d, dSize, at) & ~1u;
+            u32 end = at + len;
+            int val = 0, step = 0, again = 0;
+            u32 p = at + 2u;
+
+            if (end <= at || end > dSize) {
+                free(out);
+                return NULL;
+            }
+            if (boneIdx >= 0) {
+                for (f = 0; f < w->first + w->count; f++) {
+                    if (again) {
+                        again--;
+                    } else if (p < end) {
+                        int ch = d[p++];
+                        if ((ch & 0xC0) == 0xC0) {
+                            int hi = (s8)d[p < end ? p : end - 1];
+                            step = (ch & 63) | (hi * 64);
+                            p++;
+                        } else if (ch & 0x80) {
+                            again = ch & 63;
+                        } else {
+                            step = (ch & 0x40) ? (ch - 128) : ch;
+                        }
+                    }
+                    val += step;
+                    if (f >= w->first) {
+                        float fv = (curve < 3) ? ((float)val * 360.0f / 4096.0f)
+                                 : (curve < 6) ? (float)val
+                                               : ((float)val / 4096.0f);
+                        out[(f - w->first) * (u32)whichCount + (u32)boneIdx].v[curve] = fv;
+                    }
+                }
+            }
+            at = end;
         }
     }
-    free(raw);
-    return outSize;
+
+    /* Reconstruct translations relative to rest pose (stored in tenths of model units). */
+    for (f = 0; f < w->count; f++) {
+        for (b = 0; b < whichCount; b++) {
+            Nine *n = &out[f * (u32)whichCount + (u32)b];
+            for (c = 3; c < 6; c++) {
+                n->v[c] = plain[b].v[c] + (n->v[c] - truncf(plain[b].v[c] / 10.0f)) * 10.0f;
+            }
+        }
+    }
+    return out;
+}
+
+static int cmpFloat(const void *a, const void *b)
+{
+    float fa = *(const float *)a;
+    float fb = *(const float *)b;
+    return (fa > fb) - (fa < fb);
+}
+
+static int loadTalkClip(const TalkSpec *w, const FaceSpec *face, const Nine *shut, u16 modelBones, TalkClip *dst)
+{
+    const u16 *readBones = face->whose ? face->mouthBonesThere : face->mouthBones;
+    u16 expectedBones = face->whose ? face->whose : modelBones;
+    Nine *frames = decodeMotionPiece(w, readBones, face->mouthCount, shut, expectedBones);
+    int jawIdx, lowIdx, upIdx;
+    float *open, *sorted, least, most;
+    u32 f;
+
+    if (!frames || w->count <= 20) {
+        free(frames);
+        return 0;
+    }
+    jawIdx = findU16(face->mouthBones, face->mouthCount, face->jaw);
+    lowIdx = findU16(face->mouthBones, face->mouthCount, face->lower);
+    upIdx = findU16(face->mouthBones, face->mouthCount, face->upper);
+    if (jawIdx < 0 || lowIdx < 0 || upIdx < 0) {
+        free(frames);
+        return 0;
+    }
+    open = (float *)malloc(w->count * sizeof(float));
+    sorted = (float *)malloc(w->count * sizeof(float));
+    if (!open || !sorted) {
+        free(frames);
+        free(open);
+        free(sorted);
+        return 0;
+    }
+
+    for (f = 0; f < w->count; f++) {
+        const Nine *pic = &frames[f * (u32)face->mouthCount];
+        float v = remainderf(pic[jawIdx].v[0], 360.0f) * 11.0f
+                + (pic[lowIdx].v[4] - shut[lowIdx].v[4] - pic[upIdx].v[4] + shut[upIdx].v[4]) * 0.6f;
+        open[f] = v;
+        sorted[f] = v;
+    }
+    qsort(sorted, w->count, sizeof(float), cmpFloat);
+    least = sorted[w->count / 20u];
+    most = sorted[(w->count * 9u) / 10u];
+    if (most < least + 1.0f) {
+        most = least + 1.0f;
+    }
+    for (f = 0; f < w->count; f++) {
+        float v = (open[f] - least) / (most - least);
+        open[f] = v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v;
+    }
+    free(sorted);
+
+    dst->count = w->count;
+    dst->boneCount = face->mouthCount;
+    dst->frames = frames;
+    dst->open = open;
+    return 1;
 }
 
 /* Copy current frame state from simple Chr into shadow Chr while preserving shadow's own allocations. */
@@ -412,7 +747,6 @@ static void followSimple(ShadowFigure *sf, const Chr *simple)
 
     *dst = *simple;
 
-    /* Restore shadow's own pointers and texture/bone/cloth ownership. */
     dst->ents = kept.ents;
     dst->hdr = kept.hdr;
     dst->param = kept.param;
@@ -435,6 +769,23 @@ static void followSimple(ShadowFigure *sf, const Chr *simple)
     dst->flags.raw = (dst->flags.raw & ~(keepClothMask | clearNormMask))
                    | (keptFlags & keepClothMask)
                    | (1ULL << CHR_FLAG_CALC_NORMALS);
+}
+
+static void capturePlainNine(const ChrBoneInit *boneInit, const u16 *which, int count, Nine *out)
+{
+    int i;
+    for (i = 0; i < count; i++) {
+        const ChrBoneInit *bi = &boneInit[which[i]];
+        out[i].v[0] = (float)bi->rotX / 100.0f;
+        out[i].v[1] = (float)bi->rotY / 100.0f;
+        out[i].v[2] = (float)bi->rotZ / 100.0f;
+        out[i].v[3] = (float)bi->transX;
+        out[i].v[4] = (float)bi->transY;
+        out[i].v[5] = (float)bi->transZ;
+        out[i].v[6] = (float)bi->scaleX / 4096.0f;
+        out[i].v[7] = (float)bi->scaleY / 4096.0f;
+        out[i].v[8] = (float)bi->scaleZ / 4096.0f;
+    }
 }
 
 static int buildFigure(int figure, const Chr *simple)
@@ -490,7 +841,6 @@ static int buildFigure(int figure, const Chr *simple)
     shadow->boneRemap = 0;
     shadow->flags.raw &= ~((1ULL << CHR_FLAG_HAS_CLOTH) | (1ULL << 37));
 
-    /* Temporarily point heap 0 into the free tail of this figure's 2 MB shadow slice. */
     savedHeaps[0] = g_SgMemHeaps[0];
     savedHeaps[1] = g_SgMemHeaps[1];
     memcpy(savedScratch, ffxScratchpad, sizeof(savedScratch));
@@ -525,7 +875,6 @@ static int buildFigure(int figure, const Chr *simple)
         sf->rest[b] = turnIdentity();
     }
 
-    /* Build inverse bone mapping (detailed bone -> simple bone) from the archive's remap table. */
     if (shadowParam->boneRemaps && shadowParam->boneRemapCount > 0) {
         for (i = 0; i < shadowParam->boneRemapCount; i++) {
             ChrBoneRemap *rm = DISC_PTR(ChrBoneRemap, shadowParam->boneRemaps[i]);
@@ -541,7 +890,6 @@ static int buildFigure(int figure, const Chr *simple)
         }
     }
 
-    /* Capture parent hierarchy and exact rest local transforms (using fractional bi->scale / 4096.0f). */
     boneInit = DISC_GET(ChrBoneInit, shadow->hdr->boneInit);
     for (b = 0; b < sf->bones; b++) {
         const ChrSlot *slot = &shadow->slots[b];
@@ -555,10 +903,7 @@ static int buildFigure(int figure, const Chr *simple)
         t = turnMul(turnMul(turnAbout(2, slot->rotation[2]), turnAbout(1, slot->rotation[1])),
                     turnAbout(0, slot->rotation[0]));
         {
-            float sx = (float)bi->scaleX / 4096.0f;
-            float sy = (float)bi->scaleY / 4096.0f;
-            float sz = (float)bi->scaleZ / 4096.0f;
-            float sc[3] = { sx, sy, sz };
+            float sc[3] = { (float)bi->scaleX / 4096.0f, (float)bi->scaleY / 4096.0f, (float)bi->scaleZ / 4096.0f };
             for (axis = 0; axis < 3; axis++) {
                 for (row = 0; row < 3; row++) {
                     t.m[axis][row] *= sc[axis];
@@ -569,15 +914,31 @@ static int buildFigure(int figure, const Chr *simple)
         sf->rest[b] = t;
     }
 
-    /* Wedding low-poly heads have a jaw in a different place: keep mouth & children on rest pose. */
-    if (k->clearMouthFrom) {
+    /* Wedding low-poly heads have a jaw in a different place: keep mouth & children unmapped. */
+    if (k->face.whose) {
         for (b = 0; b < sf->bones; b++) {
             u16 up = sf->parent[b];
-            if (containsU16(k->mouthBones, k->mouthBoneCount, b) ||
-                (up < b && sf->from[up] == 0xFFFF && containsU16(k->mouthBones, k->mouthBoneCount, up))) {
+            if (findU16(k->face.mouthBones, k->face.mouthCount, b) >= 0 ||
+                (up < b && sf->from[up] == 0xFFFF &&
+                 findU16(k->face.mouthBones, k->face.mouthCount, up) >= 0)) {
                 sf->from[b] = 0xFFFF;
             }
         }
+    }
+
+    /* Load close-up talking clips for voice-driven mouth animation. */
+    memset(&sf->mouth, 0, sizeof(sf->mouth));
+    sf->mouth.loudest = 7000.0f;
+    capturePlainNine(boneInit, k->face.mouthBones, k->face.mouthCount, sf->mouth.shut);
+    for (i = 0; i < k->face.talkCount; i++) {
+        if (loadTalkClip(&k->face.talks[i], &k->face, sf->mouth.shut, sf->bones,
+                         &sf->mouth.talks[sf->mouth.talkCount])) {
+            sf->mouth.talkCount++;
+        }
+    }
+    clearFileCache();
+    if (sf->mouth.talkCount > 0) {
+        ffxSoundWantSpeechLevel(1);
     }
 
     if (detailedLog()) {
@@ -587,8 +948,133 @@ static int buildFigure(int figure, const Chr *simple)
                 mapped++;
             }
         }
-        ffxLog("[detailed] figure %d (c%03u -> c%03u): %u bones (%d mapped), %u KB archive",
-               figure, k->id, k->targetId, sf->bones, mapped, arcSize >> 10);
+        ffxLog("[detailed] figure %d (c%03u -> c%03u): %u bones (%d mapped), %d talk clips, %u KB archive",
+               figure, k->id, k->targetId, sf->bones, mapped, sf->mouth.talkCount, arcSize >> 10);
+    }
+    return 1;
+}
+
+/* Advance voice-driven mouth animation. Returns 1 if outMouth has active mouth poses. */
+static int stepMouth(MouthState *m, int boneCount, int talks, Nine *outMouth)
+{
+    u64 frame = s_FrameCounter;
+    float pictures;
+    int level = s_FrameSpeechLevel;
+    const TalkClip *clip;
+    float most, wanted = 0.0f;
+    int b;
+    u32 a;
+
+    if (frame < m->last || frame - m->last > 30) {
+        m->much = 0.0f;
+        m->talking = 0;
+        m->hasNow = 0;
+    }
+    pictures = (float)(frame - m->last);
+    if (pictures < 0.0f) {
+        pictures = 0.0f;
+    } else if (pictures > 4.0f) {
+        pictures = 4.0f;
+    }
+    m->last = frame;
+
+    if (m->talkCount <= 0) {
+        return 0;
+    }
+    if (talks && !m->talking) {
+        m->talkIdx = m->turn % m->talkCount;
+        m->at = (float)((m->turn * 67) % (int)(m->talks[m->talkIdx].count - 10u));
+        m->turn++;
+        m->since = frame;
+        m->heard = 0;
+        m->loud = 0.0f;
+    }
+    m->talking = talks;
+
+    clip = &m->talks[m->talkIdx];
+    most = (float)(clip->count - 2u);
+    if (talks && pictures > 0.0f) {
+        int anew = (level > 250 && !m->heard);
+        float decay;
+        if (level > 250) {
+            m->heard = 1;
+        }
+        decay = m->loudest * (1.0f - 0.002f * pictures);
+        m->loudest = decay > (float)level ? decay : (float)level;
+        if (m->loudest < 3000.0f) {
+            m->loudest = 3000.0f;
+        }
+        if (m->heard) {
+            float best = 1e9f, to = m->at;
+            int far = anew ? (int)most - 1 : 40;
+            int i;
+            m->loud = (float)level / m->loudest;
+            if (m->loud > 1.0f) {
+                m->loud = 1.0f;
+            }
+            for (i = 1; i <= far; i++) {
+                float cand = fmodf(m->at + (float)i * pictures, most);
+                float pen = (i <= 5) ? (0.03f * (float)(i - 1))
+                          : anew ? 0.3f
+                                 : (0.3f + 0.004f * (float)(i - 5));
+                float off = fabsf(clip->open[(u32)cand] - m->loud) + pen;
+                if (off < best) {
+                    best = off;
+                    to = cand;
+                }
+            }
+            m->at = to;
+            wanted = m->loud * 5.0f;
+            if (wanted > 1.0f) {
+                wanted = 1.0f;
+            }
+        } else if (frame - m->since > 15) {
+            /* Half a second without voice audio: unvoiced text line, play at steady pace. */
+            m->at = (m->at + pictures > most) ? 0.0f : (m->at + pictures);
+            wanted = 1.0f;
+        }
+    }
+
+    {
+        float blend = 0.55f * pictures;
+        if (blend > 1.0f) {
+            blend = 1.0f;
+        }
+        m->much += (wanted - m->much) * blend;
+    }
+
+    if (mouthLog() && talks) {
+        ffxLog("[mouth] frame %llu: voice %d loud %.2f clip %d at %.1f open %.2f much %.2f",
+               (unsigned long long)frame, level, m->loud, m->talkIdx, m->at,
+               clip->open[(u32)m->at], m->much);
+    }
+
+    if (m->much < 0.01f) {
+        m->hasNow = 0;
+        return 0;
+    }
+
+    a = (u32)m->at;
+    if (a + 1u >= clip->count) {
+        a = clip->count - 2u;
+    }
+    {
+        float frac = m->at - (float)a;
+        float smooth = 0.65f * pictures;
+        if (smooth > 1.0f) {
+            smooth = 1.0f;
+        }
+        for (b = 0; b < boneCount; b++) {
+            Nine cur = nineBetween(clip->frames[a * (u32)boneCount + (u32)b],
+                                   clip->frames[(a + 1u) * (u32)boneCount + (u32)b], frac);
+            Nine r = nineBetween(m->shut[b], cur, m->much);
+            if (m->hasNow) {
+                r = nineBetween(m->now[b], r, smooth);
+            }
+            m->now[b] = r;
+            outMouth[b] = r;
+        }
+        m->hasNow = 1;
     }
     return 1;
 }
@@ -596,6 +1082,8 @@ static int buildFigure(int figure, const Chr *simple)
 static void poseFigure(ShadowFigure *sf, const Kind *k, const Chr *simple)
 {
     Turn now[DM_MAX_BONES];
+    Nine mouthPose[DM_MAX_MOUTH_BONES];
+    int hasMouth = stepMouth(&sf->mouth, k->face.mouthCount, simple->mouthAutoTalk != 0, mouthPose);
     u16 b;
     int fi, i, j;
 
@@ -604,6 +1092,12 @@ static void poseFigure(ShadowFigure *sf, const Kind *k, const Chr *simple)
             now[b] = slotGetMatrix(&simple->slots[sf->from[b]]);
         } else {
             Turn local = sf->rest[b];
+            if (hasMouth) {
+                int mi = findU16(k->face.mouthBones, k->face.mouthCount, b);
+                if (mi >= 0) {
+                    local = turnFromNine(mouthPose[mi]);
+                }
+            }
             now[b] = sf->parent[b] == 0xFFFF ? local : turnMul(now[sf->parent[b]], local);
         }
     }
@@ -658,13 +1152,20 @@ void ffxDetailedBeginFrame(void)
 
     s_FrameCounter++;
     if (!ffxFeatures.forceHighPoly) {
-        s_WasOn = 0;
+        if (s_WasOn) {
+            ffxSoundWantSpeechLevel(0);
+            s_WasOn = 0;
+        }
+        s_FrameSpeechLevel = 0;
         return;
     }
+    s_FrameSpeechLevel = ffxSoundGetSpeechLevel();
     if (!s_WasOn) {
-        /* Just toggled on: don't substitute any figure until it has been posed this frame. */
         for (f = 0; f < DM_FIGURES; f++) {
             s_Figures[f].posed = 0;
+            if (s_Figures[f].ready && s_Figures[f].mouth.talkCount > 0) {
+                ffxSoundWantSpeechLevel(1);
+            }
         }
         s_WasOn = 1;
     }

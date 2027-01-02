@@ -1626,8 +1626,11 @@ static void voiceSample(s32 out[2])
             stopVoice();
             return;
         }
-        out[0] += (s32)s[0] * s_Voice.vol / 127;
-        out[1] += (s32)s[1] * s_Voice.vol / 127;
+        s32 vl = (s32)s[0] * s_Voice.vol / 127;
+        s32 vr = (s32)s[1] * s_Voice.vol / 127;
+        spuRecordSpeechPeak(vl, vr);
+        out[0] += vl;
+        out[1] += vr;
         return;
     }
     {
@@ -1645,8 +1648,11 @@ static void voiceSample(s32 out[2])
             int panL = s_Voice.pan <= 64 ? 64 : 128 - s_Voice.pan;
             int panR = s_Voice.pan >= 64 ? 64 : s_Voice.pan;
 
-            out[0] += (l * s_Voice.vol * panL) >> 13;
-            out[1] += (r * s_Voice.vol * panR) >> 13;
+            s32 vl = (l * s_Voice.vol * panL) >> 13;
+            s32 vr = (r * s_Voice.vol * panR) >> 13;
+            spuRecordSpeechPeak(vl, vr);
+            out[0] += vl;
+            out[1] += vr;
         }
         s_Voice.phaseFrac += s_Voice.pitch;
         if ((s_Voice.phaseFrac >> 12) >= s_Voice.totalSecSamples) {

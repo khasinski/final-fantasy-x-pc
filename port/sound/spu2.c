@@ -25,6 +25,7 @@ typedef struct Ramp {                  /* a value between 0 and 0x7FFF that move
 } Ramp;
 
 typedef struct Voice {
+    u32 ssa;                           /* start address at KON (in halfwords) */
     u32 next;                          /* the block that is decoded next */
     u32 loop;
     int loopFixed;                     /* the program set it: marks in the sample do not move it */
@@ -56,6 +57,63 @@ static u16 s_Registers[0x800 / 2];
 static Core s_Cores[2];
 static u32 s_Position;                 /* in the areas of sound memory that show the last 512 samples */
 static int s_Quality = SPU_QUALITY_EXACT;
+static volatile int s_WantSpeech;
+static volatile int s_SpeechLoudest;
+
+void ffxSoundWantSpeechLevel(int on)
+{
+    s_WantSpeech = on ? 1 : 0;
+    if (!on) {
+        s_SpeechLoudest = 0;
+    }
+}
+
+int ffxSoundGetSpeechLevel(void)
+{
+    int peak = s_SpeechLoudest;
+    s_SpeechLoudest = 0;
+    return peak > 32767 ? 32767 : peak;
+}
+
+void spuRecordSpeechPeak(s32 l, s32 r)
+{
+    if (!s_WantSpeech) {
+        return;
+    }
+    if (l < 0) {
+        l = -l;
+    }
+    if (r < 0) {
+        r = -r;
+    }
+    if (l > s_SpeechLoudest) {
+        s_SpeechLoudest = l;
+    }
+    if (r > s_SpeechLoudest) {
+        s_SpeechLoudest = r;
+    }
+}
+
+static u32 speechVoices(int core)
+{
+    static const u32 kStreams[2] = { 0x2880u, 0x10000u };
+    enum { kStreamWords = 0x1000u };
+    u32 voices = 0, piece = 0;
+    int i;
+
+    for (i = 0; i < VOICES; i++) {
+        const Voice *v = &s_Cores[core].voices[i];
+        if (v->phase == OFF || v->ssa - kStreams[core] >= kStreamWords) {
+            continue;
+        }
+        if (voices && v->ssa != piece) {
+            return 0;
+        }
+        voices |= 1u << i;
+        piece = v->ssa;
+    }
+    return voices;
+}
 
 void spuSetQuality(int quality)
 {
@@ -293,6 +351,7 @@ static void start(int core, int i)
     Voice *v = &s_Cores[core].voices[i];
 
     v->next = pair(core, R_ADDRESSES + (u32)i * 12) & ~7u;
+    v->ssa = v->next;
     /* The game's samples carry no loop marks. Its driver writes the loop address just before the start, so keep it. */
     if (!v->loopSet) {
         v->loop = v->next;
@@ -725,6 +784,7 @@ static void mix(int core, const s32 outside[2], s32 out[2])
     Core *c = &s_Cores[core];
     u32 on[4] = { mask(core, R_VMIXL), mask(core, R_VMIXR), mask(core, R_VMIXEL), mask(core, R_VMIXER) };
     u32 modulated = mask(core, R_PMON), noisy = mask(core, R_NON), select = CORE(core, R_MMIX), area = core ? 0xC00 : 0x400;
+    u32 says = s_WantSpeech ? speechVoices(core) : 0;
     s32 sums[4] = { 0 }, wet[2], in[2], result[2];      /* dry left, dry right, wet left, wet right */
     int i, side;
 
@@ -732,10 +792,17 @@ static void mix(int core, const s32 outside[2], s32 out[2])
     noise(c, CORE(core, R_ATTR) >> 8 & 63);
     for (i = 0; i < VOICES; i++) {
         s32 x = voice(core, i, i ? c->voices[i - 1].out : 0, i && (modulated >> i & 1), noisy >> i & 1);
+        int isSpeech = (int)((says >> i) & 1u);
 
         for (side = 0; side < 2; side++) {
             s32 y = x * volume(&c->voices[i].volume[side], CORE(core, i * 16 + side * 2)) >> 15;
 
+            if (isSpeech && (on[side] >> i & 1)) {
+                s32 ay = y < 0 ? -y : y;
+                if (ay > s_SpeechLoudest) {
+                    s_SpeechLoudest = ay;
+                }
+            }
             sums[side] += on[side] >> i & 1 ? y : 0;
             sums[2 + side] += on[2 + side] >> i & 1 ? y : 0;
         }
@@ -769,6 +836,7 @@ static void mixFloat(int core, const float outside[2], float out[2])
     Core *c = &s_Cores[core];
     u32 on[4] = { mask(core, R_VMIXL), mask(core, R_VMIXR), mask(core, R_VMIXEL), mask(core, R_VMIXER) };
     u32 modulated = mask(core, R_PMON), noisy = mask(core, R_NON), select = CORE(core, R_MMIX), area = core ? 0xC00 : 0x400;
+    u32 says = s_WantSpeech ? speechVoices(core) : 0;
     float sums[4] = { 0.0f, 0.0f, 0.0f, 0.0f }, result[2];
     s32 in[2], wet[2];
     int i, side;
@@ -784,12 +852,19 @@ static void mixFloat(int core, const float outside[2], float out[2])
             continue;
         }
         float x = voiceFloat(core, i, i ? c->voices[i - 1].out : 0, i && (modulated >> i & 1), noisy >> i & 1);
+        int isSpeech = (int)((says >> i) & 1u);
 
         for (side = 0; side < 2; side++) {
             float y = x * ((float)volume(&c->voices[i].volume[side], CORE(core, i * 16 + side * 2)) * (1.0f / 32768.0f));
 
             if (on[side] >> i & 1) {
                 sums[side] += y;
+                if (isSpeech) {
+                    s32 ay = (s32)(y < 0.0f ? -y : y);
+                    if (ay > s_SpeechLoudest) {
+                        s_SpeechLoudest = ay;
+                    }
+                }
             }
             if (on[2 + side] >> i & 1) {
                 sums[2 + side] += y;
