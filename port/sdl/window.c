@@ -491,6 +491,11 @@ void sdlEvent(const SDL_Event *e)
         if (!s_Gamepad) {
             s_Gamepad = SDL_OpenGamepad(e->gdevice.which);
             ffxLog("controller: %s", s_Gamepad ? SDL_GetGamepadName(s_Gamepad) : SDL_GetError());
+            if (s_Gamepad && ffxVsyncCount > 15 && !ffxOptions.shotCount &&
+                !ffxOptions.menuKeys && !ffxOptions.dumpVideo && !ffxOptions.fast) {
+                ffxHudToast("Controller: Guide / L3+R3 for Settings");
+                ffxHudToastTicks = 250;
+            }
         }
         break;
     case SDL_EVENT_GAMEPAD_REMOVED:
@@ -699,6 +704,7 @@ static void title(const char *name)
 static void vsyncOnMain(void *arg)
 {
     static Uint64 s_LastTurboPresent;
+    static int s_MenuHintShown;
     const Shown *shown = arg;
     int turbo = sdlFastForward() || sdlSpeed() > 100;
     Uint64 now = SDL_GetTicksNS();
@@ -710,6 +716,13 @@ static void vsyncOnMain(void *arg)
         s_LastTurboPresent = now;
     }
     events();
+    if (!s_MenuHintShown && ffxVsyncCount >= 5) {
+        s_MenuHintShown = 1;
+        if (!ffxOptions.shotCount && !ffxOptions.menuKeys && !ffxOptions.dumpVideo && !ffxOptions.fast) {
+            ffxHudToast(s_Gamepad ? "Settings Menu: Guide / L3+R3 or Esc" : "Press Esc for Settings Menu");
+            ffxHudToastTicks = 250;
+        }
+    }
     background();
     pace(shown);
 }

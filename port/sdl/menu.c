@@ -912,6 +912,7 @@ void sdlMenuRun(SDL_Window *window)
     s_Menu.updateCan = updateInstallPossible(FFX_VERSION);
     updateProgress();
     s_Held = -1;
+    ffxHudToastTicks = 0;
     menuOpen(&s_Menu);
     if (s_Menu.updateTag[0] && s_Menu.updateState == UPDATE_IDLE) {
         char text[128];
