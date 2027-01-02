@@ -403,11 +403,14 @@ void Ch_SetSysMotion(Chr *chr, int grp, int idx)
     if (param->identity.flagsWord & 1) {
     again:
         if ((ffxFeatures.weddingYuna || ffxFeatures.fieldYuna) && param->id >= 1 && param->id <= 8) {
-            int motId = (ffxFeatures.fieldYuna && param->id == 1) ? 2 : param->id;
-            seq = Ch_HiPolyFallbackSysMotion(motId, grp, idx);
-            if (seq != 0) {
-                Ch_SetSequence(chr, seq);
-                return;
+            int isYunaOnTidus = ffxFeatures.fieldYuna && param->id == 1 && chr->hdr != 0 && chr->hdr->boneCount != 136;
+            if (ffxFeatures.weddingYuna || isYunaOnTidus) {
+                int motId = isYunaOnTidus ? 2 : param->id;
+                seq = Ch_HiPolyFallbackSysMotion(motId, grp, idx);
+                if (seq != 0) {
+                    Ch_SetSequence(chr, seq);
+                    return;
+                }
             }
         }
         param = chr->param;
@@ -979,7 +982,8 @@ int Ch_SetSequence(Chr *chr, u32 seq)
                 }
             }
         }
-        if (chr->id != grp && chr->boneRemap == 0) {
+        if (chr->id != grp && chr->boneRemap == 0 &&
+            !(ffxFeatures.fieldYuna && chr->id == 1 && grp == 2 && chr->hdr != 0 && chr->hdr->boneCount == 142)) {
             vm->waitMotion = 0;
             vm->playing = 1;
             return 1;
